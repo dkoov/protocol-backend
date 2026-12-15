@@ -1,0 +1,24 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Настройки окружения
+.env
+.env.*
+!.env.example
+
+# Локальные данные
+storage/
+*.db
+*.db-*
+*.sqlite*
+*.log
+
+# Тесты
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.idea/
+.omc/
