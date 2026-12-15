@@ -1,0 +1,54 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: protokol
+      POSTGRES_PASSWORD: protokol
+      POSTGRES_DB: protokol
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U protokol"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  api:
+    build: .
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment: &env
+      DATABASE_URL: postgresql+psycopg://protokol:protokol@db:5432/protokol
+      QUEUE_BACKEND: rq
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: dev-secret-change-me
+      STORAGE_DIR: /srv/storage
+    ports:
+      - "8000:8000"
+    volumes:
+      - storage:/srv/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  worker:
+    build: .
+    command: rq worker --url redis://redis:6379/0 processing
+    environment: *env
+    volumes:
+      - storage:/srv/storage
+    depends_on:
+      - redis
+      - db
+
+volumes:
+  pgdata:
+  storage:
