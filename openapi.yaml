@@ -1,0 +1,1034 @@
+openapi: 3.1.0
+
+info:
+  title: Протокол API
+  version: 0.1.0
+  summary: Сервер приложения «Протокол» — запись совещаний, расшифровка, итоги и задачи.
+  description: |
+    Контракт между Android-клиентом (`app/`) и бэкендом (`backend/`, FastAPI).
+
+    ## Сценарий
+    1. Пользователь регистрируется или входит, получает пару токенов.
+    2. Клиент записывает аудио. По окончании записи создаёт встречу (`POST /meetings`)
+       и получает её `id`. Встреча в статусе `uploading`.
+    3. Клиент загружает файл (`POST /meetings/{meetingId}/audio`). Сервер ставит
+       обработку в очередь, статус становится `uploaded`.
+    4. Клиент опрашивает `GET /meetings/{meetingId}/status`, пока статус не станет
+       `ready` или `failed`. Этапы: `uploaded → transcribing → diarizing → summarizing → ready`.
+    5. Готовая встреча: `GET /meetings/{meetingId}` (итоги, спикеры),
+       `GET /meetings/{meetingId}/transcript` (реплики), `GET /meetings/{meetingId}/tasks`.
+
+    ## Соглашения
+    - Все даты и время — ISO 8601 в UTC (`2026-11-17T10:00:00Z`). Даты без времени — `YYYY-MM-DD`.
+    - Длительности — целые секунды (`durationSec`), позиции в аудио — миллисекунды (`startMs`).
+    - Идентификаторы — UUID v4 в виде строки.
+    - Авторизация — `Authorization: Bearer <accessToken>` для всех методов, кроме `/auth/*`.
+    - Ошибки — всегда объект `Error` с машинным `code` и человекочитаемым `message`.
+    - Списки отдаются с курсорной пагинацией (`nextCursor`), по умолчанию 50 элементов.
+
+servers:
+  - url: http://10.0.2.2:8000/v1
+    description: Локальный сервер из эмулятора Android
+  - url: http://localhost:8000/v1
+    description: Локальный сервер
+  - url: https://api.protokol.example/v1
+    description: Продакшен (адрес будет заменён)
+
+tags:
+  - name: auth
+    description: Регистрация, вход, обновление токенов
+  - name: users
+    description: Текущий пользователь и его тариф
+  - name: meetings
+    description: Встречи, загрузка аудио и статус обработки
+  - name: transcript
+    description: Расшифровка и спикеры
+  - name: tasks
+    description: Задачи, извлечённые из встреч
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ---------------------------------------------------------------- auth
+  /auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Регистрация
+      description: Создаёт пользователя и сразу возвращает токены. Требуется согласие на обработку данных.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Пользователь создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '409':
+          description: Email уже занят
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: email_taken, message: Пользователь с таким email уже существует }
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Вход по email и паролю
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Вход выполнен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          description: Неверный email или пароль
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: invalid_credentials, message: Неверный email или пароль }
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshTokens
+      summary: Обновить пару токенов
+      description: Старый refresh-токен после вызова недействителен.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        '200':
+          description: Новая пара токенов
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Выход
+      description: Отзывает refresh-токен. Access-токен живёт до истечения срока.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        '204':
+          description: Выход выполнен
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ---------------------------------------------------------------- users
+  /users/me:
+    get:
+      tags: [users]
+      operationId: getCurrentUser
+      summary: Текущий пользователь
+      description: Данные для экрана «Профиль», включая использованные минуты тарифа.
+      responses:
+        '200':
+          description: Пользователь
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [users]
+      operationId: deleteCurrentUser
+      summary: Удалить аккаунт и все данные
+      description: Удаляет пользователя, его встречи, аудио и задачи (требование 152-ФЗ). Необратимо.
+      responses:
+        '204':
+          description: Аккаунт удалён
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ---------------------------------------------------------------- meetings
+  /meetings:
+    get:
+      tags: [meetings]
+      operationId: listMeetings
+      summary: Список встреч
+      description: Новые сверху. Без реплик и итогов — только карточки для списка.
+      parameters:
+        - name: status
+          in: query
+          description: |
+            Фильтр по статусу. `processing` — любой из `uploading`, `uploaded`, `transcribing`,
+            `diarizing`, `summarizing`.
+          schema:
+            type: string
+            enum: [ready, processing, failed]
+        - name: q
+          in: query
+          description: Поиск по названию без учёта регистра
+          schema:
+            type: string
+            maxLength: 200
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Страница списка
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MeetingCard'
+                  nextCursor:
+                    type: [string, 'null']
+                    description: Курсор следующей страницы; `null`, если это последняя
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [meetings]
+      operationId: createMeeting
+      summary: Создать встречу после записи
+      description: |
+        Вызывается сразу после остановки записи, до загрузки файла. Встреча создаётся
+        в статусе `uploading`. Следом клиент вызывает `POST /meetings/{meetingId}/audio`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMeetingRequest'
+      responses:
+        '201':
+          description: Встреча создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Meeting'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Лимит минут тарифа исчерпан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: minutes_limit_exceeded, message: Лимит минут на этот месяц исчерпан }
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /meetings/{meetingId}:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    get:
+      tags: [meetings]
+      operationId: getMeeting
+      summary: Встреча с итогами и спикерами
+      description: Реплики расшифровки отдаются отдельно через `/transcript`, задачи — через `/tasks`.
+      responses:
+        '200':
+          description: Встреча
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Meeting'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [meetings]
+      operationId: updateMeeting
+      summary: Переименовать встречу
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+      responses:
+        '200':
+          description: Обновлённая встреча
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Meeting'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [meetings]
+      operationId: deleteMeeting
+      summary: Удалить встречу
+      description: Удаляет встречу вместе с аудио, расшифровкой и задачами.
+      responses:
+        '204':
+          description: Удалено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /meetings/{meetingId}/audio:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    post:
+      tags: [meetings]
+      operationId: uploadMeetingAudio
+      summary: Загрузить аудиофайл встречи
+      description: |
+        Multipart-загрузка одним файлом. Допустимые форматы: `audio/mp4` (m4a/AAC),
+        `audio/ogg` (Opus), `audio/wav`. Максимум 500 МБ.
+
+        После успешной загрузки статус становится `uploaded`, обработка ставится в очередь.
+        Повторная загрузка для встречи не в статусе `uploading` отклоняется с `409`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Аудиофайл записи
+            encoding:
+              file:
+                contentType: audio/mp4, audio/ogg, audio/wav
+      responses:
+        '202':
+          description: Файл принят, обработка поставлена в очередь
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingStatusResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Аудио для этой встречи уже загружено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: audio_already_uploaded, message: Аудио уже загружено }
+        '413':
+          description: Файл слишком большой
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: file_too_large, message: Максимальный размер файла — 500 МБ }
+        '415':
+          description: Неподдерживаемый формат
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: unsupported_media_type, message: Поддерживаются m4a, ogg и wav }
+
+  /meetings/{meetingId}/status:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    get:
+      tags: [meetings]
+      operationId: getMeetingStatus
+      summary: Статус обработки
+      description: |
+        Лёгкий метод для опроса с экрана «Обработка». Рекомендуемый интервал — 2–3 секунды.
+        Когда статус `ready` или `failed`, опрос нужно прекратить.
+      responses:
+        '200':
+          description: Текущий статус
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingStatusResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ---------------------------------------------------------------- transcript
+  /meetings/{meetingId}/transcript:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    get:
+      tags: [transcript]
+      operationId: getTranscript
+      summary: Реплики расшифровки
+      description: Доступно только для встреч в статусе `ready`. Реплики отсортированы по `startMs`.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 500
+      responses:
+        '200':
+          description: Реплики и спикеры
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transcript'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Расшифровка ещё не готова
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: not_ready, message: Встреча ещё обрабатывается }
+
+  /meetings/{meetingId}/speakers/{speakerId}:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+      - name: speakerId
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [transcript]
+      operationId: renameSpeaker
+      summary: Переименовать спикера
+      description: Имя применяется ко всем репликам спикера в этой встрече.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+      responses:
+        '200':
+          description: Обновлённый спикер
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Speaker'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  # ---------------------------------------------------------------- tasks
+  /tasks:
+    get:
+      tags: [tasks]
+      operationId: listTasks
+      summary: Все задачи пользователя
+      description: Для экрана «Задачи». Активные сортируются по сроку, выполненные — по дате выполнения.
+      parameters:
+        - name: done
+          in: query
+          description: Только выполненные (`true`) или только активные (`false`). Без параметра — все.
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Страница задач
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /meetings/{meetingId}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    get:
+      tags: [tasks]
+      operationId: listMeetingTasks
+      summary: Задачи одной встречи
+      responses:
+        '200':
+          description: Задачи встречи (без пагинации, их немного)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [tasks]
+      operationId: createTask
+      summary: Добавить задачу вручную
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInput'
+      responses:
+        '201':
+          description: Задача создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /tasks/{taskId}:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags: [tasks]
+      operationId: updateTask
+      summary: Изменить задачу
+      description: Частичное обновление. Основной случай — переключение `isDone` чекбоксом.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskPatch'
+      responses:
+        '200':
+          description: Обновлённая задача
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [tasks]
+      operationId: deleteTask
+      summary: Удалить задачу
+      responses:
+        '204':
+          description: Удалено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    MeetingId:
+      name: meetingId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Cursor:
+      name: cursor
+      in: query
+      description: Курсор из `nextCursor` предыдущего ответа
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+
+  responses:
+    Unauthorized:
+      description: Токен отсутствует, просрочен или отозван
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: { code: unauthorized, message: Требуется авторизация }
+    NotFound:
+      description: Объект не найден или принадлежит другому пользователю
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: { code: not_found, message: Встреча не найдена }
+    ValidationError:
+      description: Ошибка валидации полей
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: validation_error
+            message: Некорректные данные
+            details:
+              - field: email
+                message: Неверный формат email
+
+  schemas:
+    # ------------------------------------------------------------ общие
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Машинный код ошибки в snake_case, стабильный между версиями
+          examples: [invalid_credentials, not_found, validation_error]
+        message:
+          type: string
+          description: Текст для показа пользователю, на русском
+        details:
+          type: array
+          description: Ошибки по отдельным полям (для `validation_error`)
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+
+    # ------------------------------------------------------------ auth
+    RegisterRequest:
+      type: object
+      required: [name, email, password, consentGiven]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          examples: [Анна Смирнова]
+        email:
+          type: string
+          format: email
+          examples: [anna.smirnova@example.ru]
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+        consentGiven:
+          type: boolean
+          description: Согласие на обработку персональных данных. Без `true` регистрация отклоняется.
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+
+    TokenPair:
+      type: object
+      required: [accessToken, refreshToken, expiresInSec]
+      properties:
+        accessToken:
+          type: string
+          description: JWT, живёт `expiresInSec` секунд
+        refreshToken:
+          type: string
+          description: Одноразовый токен для `/auth/refresh`, живёт 30 дней
+        expiresInSec:
+          type: integer
+          examples: [3600]
+
+    AuthResponse:
+      type: object
+      required: [user, tokens]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        tokens:
+          $ref: '#/components/schemas/TokenPair'
+
+    # ------------------------------------------------------------ users
+    User:
+      type: object
+      required: [id, name, email, minutesUsed, minutesLimit, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        minutesUsed:
+          type: integer
+          minimum: 0
+          description: Минут записей обработано в текущем расчётном месяце
+          examples: [126]
+        minutesLimit:
+          type: integer
+          minimum: 0
+          description: Лимит минут тарифа в месяц
+          examples: [300]
+        createdAt:
+          type: string
+          format: date-time
+
+    # ------------------------------------------------------------ meetings
+    MeetingStatus:
+      type: string
+      description: |
+        Этапы жизни встречи. На клиенте это `MeetingStatus` в `domain/model/Models.kt`:
+        к существующим значениям добавляется `UPLOADING` (встреча создана, файл ещё не загружен).
+        Этап экрана «Обработка» «Загрузка» активен при `uploading` и `uploaded`.
+      enum:
+        - uploading
+        - uploaded
+        - transcribing
+        - diarizing
+        - summarizing
+        - ready
+        - failed
+
+    MeetingCard:
+      type: object
+      description: Карточка для списков (главный экран, архив). Без спикеров и итогов.
+      required: [id, title, startedAt, durationSec, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          examples: [Планёрка отдела продаж]
+        startedAt:
+          type: string
+          format: date-time
+          description: Момент начала записи
+        durationSec:
+          type: integer
+          minimum: 0
+          examples: [1934]
+        status:
+          $ref: '#/components/schemas/MeetingStatus'
+        createdAt:
+          type: string
+          format: date-time
+
+    Meeting:
+      description: Встреча целиком, кроме реплик (они в `/transcript`) и задач (`/tasks`).
+      allOf:
+        - $ref: '#/components/schemas/MeetingCard'
+        - type: object
+          required: [speakers, marks]
+          properties:
+            speakers:
+              type: array
+              description: Пусто, пока диаризация не завершена
+              items:
+                $ref: '#/components/schemas/Speaker'
+            summary:
+              oneOf:
+                - $ref: '#/components/schemas/Summary'
+                - type: 'null'
+              description: Есть только при статусе `ready`
+            marks:
+              type: array
+              description: Метки, поставленные пользователем во время записи, мс от начала
+              items:
+                type: integer
+                minimum: 0
+            error:
+              type: [string, 'null']
+              description: Причина сбоя при статусе `failed`
+
+    CreateMeetingRequest:
+      type: object
+      required: [title, startedAt, durationSec]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          examples: [Встреча 17 ноября]
+        startedAt:
+          type: string
+          format: date-time
+        durationSec:
+          type: integer
+          minimum: 1
+          examples: [1934]
+        marks:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+          default: []
+
+    MeetingStatusResponse:
+      type: object
+      description: Ответ опроса статуса. `progress` — приблизительная оценка 0..1 внутри текущего этапа.
+      required: [meetingId, status, progress]
+      properties:
+        meetingId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/MeetingStatus'
+        progress:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          examples: [0.45]
+        error:
+          type: [string, 'null']
+          description: Причина сбоя при статусе `failed`
+        updatedAt:
+          type: string
+          format: date-time
+
+    # ------------------------------------------------------------ transcript
+    Speaker:
+      type: object
+      required: [id, name, colorIndex]
+      properties:
+        id:
+          type: string
+          description: Идентификатор спикера внутри встречи, выданный диаризацией
+          examples: [spk_0]
+        name:
+          type: string
+          description: Имя; по умолчанию «Спикер N», пользователь может переименовать
+          examples: [Анна]
+        colorIndex:
+          type: integer
+          minimum: 0
+          description: Индекс цвета в палитре спикеров на клиенте
+
+    Segment:
+      type: object
+      required: [id, speakerId, startMs, endMs, text]
+      properties:
+        id:
+          type: string
+        speakerId:
+          type: string
+          description: Ссылка на `Speaker.id` из той же встречи
+        startMs:
+          type: integer
+          minimum: 0
+        endMs:
+          type: integer
+          minimum: 0
+        text:
+          type: string
+          examples: [Коллеги, доброе утро. Начнём с воронки за прошлую неделю.]
+
+    Transcript:
+      type: object
+      required: [meetingId, speakers, items]
+      properties:
+        meetingId:
+          type: string
+          format: uuid
+        speakers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Speaker'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Segment'
+        nextCursor:
+          type: [string, 'null']
+
+    Summary:
+      type: object
+      required: [overview, decisions]
+      properties:
+        overview:
+          type: string
+          description: Краткое резюме встречи в 2–4 предложениях
+        decisions:
+          type: array
+          description: Принятые решения, по одному на элемент
+          items:
+            type: string
+
+    # ------------------------------------------------------------ tasks
+    Task:
+      type: object
+      required: [id, meetingId, meetingTitle, title, assignee, dueDate, isDone, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        meetingTitle:
+          type: string
+          description: Название встречи, продублировано для списка задач
+        title:
+          type: string
+          examples: [Подготовить КП для «Альфы»]
+        assignee:
+          type: [string, 'null']
+          description: Имя ответственного, как его назвали на встрече
+          examples: [Олег]
+        dueDate:
+          type: [string, 'null']
+          format: date
+          description: Срок без времени
+          examples: ['2026-11-20']
+        isDone:
+          type: boolean
+        source:
+          type: string
+          enum: [extracted, manual]
+          default: extracted
+          description: Извлечена из встречи или добавлена пользователем
+        createdAt:
+          type: string
+          format: date-time
+        doneAt:
+          type: [string, 'null']
+          format: date-time
+
+    TaskInput:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        assignee:
+          type: [string, 'null']
+          maxLength: 100
+        dueDate:
+          type: [string, 'null']
+          format: date
+
+    TaskPatch:
+      type: object
+      description: Все поля необязательны; передаются только изменяемые.
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        assignee:
+          type: [string, 'null']
+          maxLength: 100
+        dueDate:
+          type: [string, 'null']
+          format: date
+        isDone:
+          type: boolean
+
+    TaskPage:
+      type: object
+      required: [items, activeCount, doneCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+        activeCount:
+          type: integer
+          description: Всего активных задач у пользователя (для счётчика на вкладке)
+        doneCount:
+          type: integer
+        nextCursor:
+          type: [string, 'null']
