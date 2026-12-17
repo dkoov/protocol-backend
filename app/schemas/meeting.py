@@ -13,9 +13,26 @@ class SpeakerOut(ApiModel):
     color_index: int
 
 
+class SummaryTopicOut(ApiModel):
+    title: str
+    summary: str
+
+
 class SummaryOut(ApiModel):
     overview: str
     decisions: list[str]
+    topics: list[SummaryTopicOut] = []
+
+
+class MeetingDocumentOut(ApiModel):
+    id: uuid.UUID
+    filename: str
+    char_count: int
+    created_at: datetime
+
+
+class MeetingDocumentList(ApiModel):
+    items: list[MeetingDocumentOut]
 
 
 class MeetingCard(ApiModel):

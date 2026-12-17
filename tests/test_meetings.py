@@ -140,3 +140,44 @@ def test_upload_rejects_too_large(client: TestClient, auth_headers: dict, monkey
     )
     assert r.status_code == 413
     assert r.json()["code"] == "file_too_large"
+
+
+def test_upload_accepts_mp3_and_detects_by_extension(
+    client: TestClient, auth_headers: dict, monkeypatch
+) -> None:  # noqa: ANN001
+    monkeypatch.setattr("app.api.meetings.enqueue_processing", lambda *_a, **_k: None)
+    m = create(client, auth_headers)
+    r = client.post(
+        f"/v1/meetings/{m['id']}/audio",
+        headers=auth_headers,
+        files={"file": ("запись.mp3", io.BytesIO(b"ID3" + b"\x00" * 100), "audio/mpeg")},
+    )
+    assert r.status_code == 202, r.text
+
+    m2 = create(client, auth_headers)
+    r = client.post(
+        f"/v1/meetings/{m2['id']}/audio",
+        headers=auth_headers,
+        files={"file": ("voice.flac", io.BytesIO(b"fLaC" + b"\x00" * 100), "application/octet-stream")},
+    )
+    assert r.status_code == 202, r.text
+
+
+def test_minutes_reset_in_new_month(client: TestClient, auth_headers: dict) -> None:
+    import uuid as _uuid
+
+    from app.core.db import SessionLocal
+    from app.models import User
+
+    create(client, auth_headers, duration=600)  # 10 минут
+    me = client.get("/v1/users/me", headers=auth_headers).json()
+    assert me["minutesUsed"] == 10 and me["minutesLimit"] == 300
+
+    db = SessionLocal()
+    user = db.get(User, _uuid.UUID(me["id"]))
+    user.minutes_period = "2000-01"  # как будто счётчик остался с прошлого месяца
+    db.commit()
+    db.close()
+
+    assert client.get("/v1/users/me", headers=auth_headers).json()["minutesUsed"] == 0
+    create(client, auth_headers, duration=600)  # снова можно

@@ -6,7 +6,12 @@ class AiError(Exception):
     """Ошибка обработки.
 
     Текст попадает пользователю в `Meeting.error`, поэтому по-русски и без технических деталей.
+    [status_code] — HTTP-код ответа нейросети, если ошибка пришла от неё.
     """
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass
@@ -31,11 +36,23 @@ class ResultTask:
 
 
 @dataclass
+class ResultTopic:
+    title: str
+    summary: str
+
+
+@dataclass
+class Summary:
+    overview: str
+    decisions: list[str] = field(default_factory=list)
+    topics: list[ResultTopic] = field(default_factory=list)
+    tasks: list[ResultTask] = field(default_factory=list)
+
+
+@dataclass
 class ProcessingResult:
     """Всё, что пайплайн кладёт во встречу. Один формат и для настоящей, и для демо-обработки."""
 
     speakers: list[ResultSpeaker]
     segments: list[ResultSegment]
-    overview: str
-    decisions: list[str] = field(default_factory=list)
-    tasks: list[ResultTask] = field(default_factory=list)
+    summary: Summary

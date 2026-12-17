@@ -96,3 +96,35 @@ def test_interrupted_processing_is_resumed(client: TestClient, auth_headers: dic
     assert resume_interrupted_processing() == 1
     st = client.get(f"/v1/meetings/{m['id']}/status", headers=auth_headers).json()
     assert st["status"] == "ready"
+
+
+def test_audio_deleted_after_success_kept_after_failure(
+    client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    from app.core.config import get_settings
+
+    m = create(client, auth_headers)
+    upload(client, auth_headers, m["id"])
+    user_dir = get_settings().storage_dir
+    assert not list(Path(user_dir).rglob(f"{m['id']}.*"))  # обработано — аудио удалено
+
+    def boom(_db, _meeting, _result) -> None:
+        raise AiError("Нейросеть недоступна")
+
+    monkeypatch.setattr(processing, "_save_result", boom)
+    m2 = create(client, auth_headers)
+    upload(client, auth_headers, m2["id"])
+    assert list(Path(user_dir).rglob(f"{m2['id']}.*"))  # упало — аудио осталось для повтора
+
+
+def test_keep_audio_setting(client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "keep_audio", True)
+    m = create(client, auth_headers)
+    upload(client, auth_headers, m["id"])
+    assert list(Path(get_settings().storage_dir).rglob(f"{m['id']}.*"))

@@ -19,6 +19,9 @@ from app.services.ai.openrouter import OpenRouterClient
 from app.services.ai.pipeline import segments_from_response
 from app.services.ai.types import AiError
 
+# Проверено 27.11.2026 на русском диалоге (73 с): разметку спикеров флагом `diarize` принимают
+# ElevenLabs (спикеры у слов, разделение верное — выбрана по умолчанию) и Deepgram (флаг принят,
+# но всё приписано одному спикеру). AssemblyAI, Grok STT и Voxtral отвечают 400 «does not support diarize».
 CANDIDATES = [
     ("elevenlabs/scribe-v2", {"diarize": True}),
     ("assemblyai/universal-3-6-pro", {"diarize": True}),

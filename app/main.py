@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 
-from app.api import auth, meetings, tasks, transcript, users
+from app.api import auth, documents, meetings, tasks, transcript, users
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.services.queue import resume_interrupted_processing
@@ -33,6 +33,7 @@ v1.include_router(users.router)
 v1.include_router(meetings.router)
 v1.include_router(transcript.router)
 v1.include_router(tasks.router)
+v1.include_router(documents.router)
 app.include_router(v1)
 
 

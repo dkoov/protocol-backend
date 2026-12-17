@@ -69,6 +69,8 @@ class Meeting(Base):
 
     summary_overview: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_decisions: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    # Подробный протокол: [{"title": ..., "summary": ...}, ...]
+    summary_topics: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)
@@ -81,6 +83,9 @@ class Meeting(Base):
         back_populates="meeting", cascade="all, delete-orphan", order_by="Segment.start_ms"
     )
     tasks: Mapped[list["Task"]] = relationship(back_populates="meeting", cascade="all, delete-orphan")
+    documents: Mapped[list["MeetingDocument"]] = relationship(
+        back_populates="meeting", cascade="all, delete-orphan", order_by="MeetingDocument.created_at"
+    )
 
     __table_args__ = (Index("ix_meetings_user_started", "user_id", "started_at"),)
 
@@ -122,3 +127,21 @@ class Segment(Base):
         ),
         Index("ix_segments_meeting_start", "meeting_id", "start_ms"),
     )
+
+
+class MeetingDocument(Base):
+    """Документ к встрече. Храним только извлечённый текст — сам файл серверу не нужен."""
+
+    __tablename__ = "meeting_documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    meeting_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("meetings.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+    meeting: Mapped[Meeting] = relationship(back_populates="documents")
+
+    @property
+    def char_count(self) -> int:
+        return len(self.text)

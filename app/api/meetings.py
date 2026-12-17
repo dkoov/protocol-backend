@@ -20,7 +20,11 @@ router = APIRouter(prefix="/meetings", tags=["meetings"])
 def to_meeting_out(m) -> MeetingOut:  # noqa: ANN001
     summary = None
     if m.summary_overview is not None:
-        summary = {"overview": m.summary_overview, "decisions": m.summary_decisions or []}
+        summary = {
+            "overview": m.summary_overview,
+            "decisions": m.summary_decisions or [],
+            "topics": m.summary_topics or [],
+        }
     return MeetingOut(
         id=m.id,
         title=m.title,
@@ -94,7 +98,9 @@ def upload_audio(
     meeting_id: uuid.UUID, file: UploadFile, user: CurrentUser, db: DbSession
 ) -> MeetingStatusResponse:
     meeting = svc.get_meeting(db, user, meeting_id)
-    meeting = svc.attach_audio(db, meeting, content_type=file.content_type, stream=file.file)
+    meeting = svc.attach_audio(
+        db, meeting, content_type=file.content_type, stream=file.file, filename=file.filename
+    )
     enqueue_processing(meeting.id)
     return to_status(meeting)
 
@@ -102,3 +108,12 @@ def upload_audio(
 @router.get("/{meeting_id}/status", response_model=MeetingStatusResponse)
 def get_status(meeting_id: uuid.UUID, user: CurrentUser, db: DbSession) -> MeetingStatusResponse:
     return to_status(svc.get_meeting(db, user, meeting_id))
+
+
+@router.post(
+    "/{meeting_id}/resummarize", response_model=MeetingStatusResponse, status_code=status.HTTP_202_ACCEPTED
+)
+def resummarize(meeting_id: uuid.UUID, user: CurrentUser, db: DbSession) -> MeetingStatusResponse:
+    meeting = svc.start_resummarize(db, svc.get_meeting(db, user, meeting_id))
+    enqueue_processing(meeting.id, "resummarize")
+    return to_status(meeting)

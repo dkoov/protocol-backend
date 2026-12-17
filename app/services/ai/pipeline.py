@@ -5,7 +5,11 @@
    номера не связаны: «спикер 0» во втором куске может быть другим человеком.
 2. Разделение по голосам (`diarizing`): языковая модель читает весь разговор и сводит метки
    кусков в настоящих участников, а если в разговоре звучат имена («Олег, сможешь…») — подписывает их.
-3. Итоги (`summarizing`): вторым запросом модель пишет резюме, решения и задачи с ответственными и сроками.
+3. Итоги (`summarizing`): вторым запросом модель пишет резюме, решения, подробный протокол по темам
+   и задачи с ответственными и сроками.
+
+Документы встречи (регламенты, договоры, ТЗ) помогают на двух шагах: названия и имена из них
+подсказываются модели расшифровки, а сам текст получает модель итогов — чтобы ссылаться на пункты.
 """
 
 import json
@@ -26,9 +30,14 @@ from app.services.ai.types import (
     ResultSegment,
     ResultSpeaker,
     ResultTask,
+    ResultTopic,
+    Summary,
 )
+from app.services.documents import documents_for_prompt, key_terms
 
 log = logging.getLogger(__name__)
+
+Document = tuple[str, str]  # (имя файла, текст)
 
 Progress = Callable[[MeetingStatus, float], None]
 
@@ -40,12 +49,14 @@ MERGE_MAX_CHARS = 600
 def run_pipeline(
     audio_path: Path,
     meeting_date: date,
+    documents: list[Document],
     settings: Settings,
     client: OpenRouterClient,
     progress: Progress,
 ) -> ProcessingResult:
     with tempfile.TemporaryDirectory(prefix="protokol-") as tmp:
-        raw = transcribe_chunks(audio_path, Path(tmp), settings, client, progress)
+        terms = key_terms([text for _, text in documents]) if documents else []
+        raw = transcribe_chunks(audio_path, Path(tmp), settings, client, progress, terms)
     if not raw:
         raise AiError("В записи не найдено речи")
 
@@ -54,9 +65,9 @@ def run_pipeline(
     progress(MeetingStatus.DIARIZING, 1.0)
 
     progress(MeetingStatus.SUMMARIZING, 0.0)
-    overview, decisions, tasks = summarize(speakers, segments, meeting_date, settings, client)
+    summary = summarize(speakers, segments, meeting_date, documents, settings, client)
     progress(MeetingStatus.SUMMARIZING, 1.0)
-    return ProcessingResult(speakers, segments, overview, decisions, tasks)
+    return ProcessingResult(speakers, segments, summary)
 
 
 # ---------------------------------------------------------------- 1. расшифровка
@@ -72,16 +83,36 @@ class RawSegment:
 
 
 def transcribe_chunks(
-    audio_path: Path, workdir: Path, settings: Settings, client: OpenRouterClient, progress: Progress
+    audio_path: Path,
+    workdir: Path,
+    settings: Settings,
+    client: OpenRouterClient,
+    progress: Progress,
+    keyterms: list[str] | None = None,
 ) -> list[RawSegment]:
     progress(MeetingStatus.TRANSCRIBING, 0.0)
     chunks = split_audio(audio_path, workdir, settings.ai_chunk_sec)
     extra = json.loads(settings.openrouter_stt_extra) if settings.openrouter_stt_extra else None
+    terms = keyterms or None
     result: list[RawSegment] = []
     for i, chunk in enumerate(chunks):
-        response = client.transcribe(
-            chunk.path, model=settings.openrouter_stt_model, language=settings.ai_language, extra=extra
-        )
+        try:
+            response = client.transcribe(
+                chunk.path,
+                model=settings.openrouter_stt_model,
+                language=settings.ai_language,
+                extra=extra,
+                keyterms=terms,
+            )
+        except AiError as e:
+            if not terms or e.status_code != 400:
+                raise
+            # Не все модели принимают подсказки — повторяем без них и больше не передаём.
+            log.warning("модель расшифровки не приняла keyterms, продолжаем без них")
+            terms = None
+            response = client.transcribe(
+                chunk.path, model=settings.openrouter_stt_model, language=settings.ai_language, extra=extra
+            )
         result += segments_from_response(response, chunk_index=i, offset_sec=chunk.offset_sec)
         progress(MeetingStatus.TRANSCRIBING, (i + 1) / len(chunks))
     return result
@@ -90,8 +121,16 @@ def transcribe_chunks(
 def segments_from_response(
     response: dict[str, Any], *, chunk_index: int, offset_sec: float
 ) -> list[RawSegment]:
-    """Достаёт реплики из ответа `verbose_json`. Спикер берётся из сегмента, а если его там нет — из слов."""
-    words = response.get("words") or []
+    """Достаёт реплики из ответа `verbose_json`.
+
+    Модели отдают спикеров по-разному: одни — у сегментов, другие (например ElevenLabs) — только у слов,
+    а сегмент у них один на весь кусок. Поэтому, если у слов есть спикеры, реплики собираются из слов
+    по сменам голоса; иначе берутся сегменты как есть.
+    """
+    words = [w for w in (response.get("words") or []) if w.get("type") in (None, "word") and w.get("word")]
+    if any(w.get("speaker") is not None for w in words):
+        return _segments_from_words(words, chunk_index, offset_sec)
+
     out: list[RawSegment] = []
     for seg in response.get("segments") or []:
         text = str(seg.get("text") or "").strip()
@@ -99,8 +138,6 @@ def segments_from_response(
             continue
         start, end = float(seg.get("start") or 0), float(seg.get("end") or 0)
         speaker = seg.get("speaker")
-        if speaker is None:
-            speaker = _majority_speaker(words, start, end)
         out.append(
             RawSegment(
                 label=f"{chunk_index}:{speaker if speaker is not None else 0}",
@@ -123,13 +160,49 @@ def segments_from_response(
     return out
 
 
-def _majority_speaker(words: list[dict[str, Any]], start: float, end: float) -> Any:
-    counts: dict[Any, int] = {}
+# Реплика из слов обрывается на смене голоса, на паузе дольше этой
+# и на конце предложения, если реплика уже длинная.
+WORD_PAUSE_SEC = 1.5
+WORD_SOFT_LIMIT = 40
+
+
+def _segments_from_words(
+    words: list[dict[str, Any]], chunk_index: int, offset_sec: float
+) -> list[RawSegment]:
+    out: list[RawSegment] = []
+    cur: list[dict[str, Any]] = []
+    cur_speaker: Any = None
+
+    def flush() -> None:
+        if not cur:
+            return
+        text = " ".join(str(w["word"]).strip() for w in cur).strip()
+        if text:
+            out.append(
+                RawSegment(
+                    label=f"{chunk_index}:{cur_speaker if cur_speaker is not None else 0}",
+                    start_ms=int((offset_sec + float(cur[0].get("start") or 0)) * 1000),
+                    end_ms=int((offset_sec + float(cur[-1].get("end") or cur[-1].get("start") or 0)) * 1000),
+                    text=text,
+                )
+            )
+        cur.clear()
+
     for w in words:
-        sp = w.get("speaker")
-        if sp is not None and start - 0.05 <= float(w.get("start") or 0) <= end + 0.05:
-            counts[sp] = counts.get(sp, 0) + 1
-    return max(counts, key=counts.get) if counts else None
+        speaker = w.get("speaker", cur_speaker)
+        if cur:
+            pause = float(w.get("start") or 0) - float(cur[-1].get("end") or 0)
+            sentence_end = str(cur[-1]["word"]).rstrip().endswith((".", "!", "?", "…"))
+            if (
+                speaker != cur_speaker
+                or pause > WORD_PAUSE_SEC
+                or (sentence_end and len(cur) >= WORD_SOFT_LIMIT)
+            ):
+                flush()
+        cur_speaker = speaker
+        cur.append(w)
+    flush()
+    return out
 
 
 # ---------------------------------------------------------------- 2. спикеры
@@ -218,16 +291,21 @@ def merge_adjacent(segments: list[ResultSegment]) -> list[ResultSegment]:
 
 SUMMARY_SYSTEM = """Ты составляешь протокол рабочей встречи по расшифровке на русском языке.
 Ответь только JSON-объектом такого вида:
-{"overview": "резюме встречи в 2–4 предложениях",
+{"overview": "краткое резюме встречи в 2–4 предложениях",
+ "topics": [{"title": "тема", "summary": "что обсудили и к чему пришли, 2–5 предложений"}],
  "decisions": ["принятое решение", "..."],
  "tasks": [{"title": "что сделать, начиная с глагола",
             "assignee": "имя ответственного или null",
             "due_date": "YYYY-MM-DD или null"}]}
 Правила:
 - Пиши только то, что действительно прозвучало. Ничего не придумывай.
+- topics — подробный протокол: темы в том порядке, в каком их обсуждали.
 - Решение — то, о чём договорились. Задача — конкретное поручение кому-то.
 - Ответственный — имя участника, как оно указано в расшифровке, иначе null.
 - Сроки вида «до пятницы», «завтра», «через неделю» переводи в дату, считая от даты встречи. Нет срока — null.
+- Если к встрече приложены документы и в разговоре на них ссылаются, укажи документ и пункт
+  в теме, решении или задаче, например «по п. 4.2 Регламента закупок». Документы — справка:
+  не переноси из них то, что на встрече не обсуждали.
 - Если решений или задач нет, верни пустые списки."""
 
 
@@ -235,23 +313,27 @@ def summarize(
     speakers: list[ResultSpeaker],
     segments: list[ResultSegment],
     meeting_date: date,
+    documents: list[Document],
     settings: Settings,
     client: OpenRouterClient,
-) -> tuple[str, list[str], list[ResultTask]]:
+) -> Summary:
     names = {s.id: s.name for s in speakers}
-    transcript = "\n".join(f"{names[s.speaker_id]}: {s.text}" for s in segments)
-    answer = client.chat_json(
-        model=settings.openrouter_llm_model,
-        system=SUMMARY_SYSTEM,
-        user=(
-            f"Дата встречи: {meeting_date.isoformat()} ({_weekday_ru(meeting_date)}).\n\n"
-            f"Расшифровка:\n{transcript}"
-        ),
-    )
+    transcript = "\n".join(f"{names.get(s.speaker_id, s.speaker_id)}: {s.text}" for s in segments)
+    docs = documents_for_prompt(documents)
+    user = f"Дата встречи: {meeting_date.isoformat()} ({_weekday_ru(meeting_date)}).\n\n"
+    if docs:
+        user += f"Документы к встрече:\n{docs}\n\n"
+    user += f"Расшифровка:\n{transcript}"
+    answer = client.chat_json(model=settings.openrouter_llm_model, system=SUMMARY_SYSTEM, user=user)
+
     overview = str(answer.get("overview") or "").strip()
     if not overview:
         raise AiError("Нейросеть не составила итоги")
     decisions = [str(d).strip() for d in (answer.get("decisions") or []) if str(d).strip()]
+    topics = []
+    for t in answer.get("topics") or []:
+        if isinstance(t, dict) and str(t.get("title") or "").strip() and str(t.get("summary") or "").strip():
+            topics.append(ResultTopic(str(t["title"]).strip()[:200], str(t["summary"]).strip()))
     tasks = []
     for t in answer.get("tasks") or []:
         if not isinstance(t, dict):
@@ -261,10 +343,9 @@ def summarize(
             continue
         assignee = t.get("assignee")
         assignee = str(assignee).strip()[:100] if isinstance(assignee, str) and assignee.strip() else None
-        tasks.append(
-            ResultTask(title=title, assignee=assignee, due_date=_parse_due(t.get("due_date"), meeting_date))
-        )
-    return overview, decisions, tasks
+        due = _parse_due(t.get("due_date"), meeting_date)
+        tasks.append(ResultTask(title=title, assignee=assignee, due_date=due))
+    return Summary(overview=overview, decisions=decisions, topics=topics, tasks=tasks)
 
 
 def _parse_due(value: Any, meeting_date: date) -> date | None:

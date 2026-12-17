@@ -67,6 +67,7 @@ def create_meeting(
     db: Session, user: User, *, title: str, started_at: datetime, duration_sec: int, marks: list[int]
 ) -> Meeting:
     minutes = math.ceil(duration_sec / 60)
+    user.roll_minutes_period()
     if user.minutes_used + minutes > user.minutes_limit:
         raise ApiError(
             status.HTTP_403_FORBIDDEN, "minutes_limit_exceeded", "Лимит минут на этот месяц исчерпан"
@@ -100,14 +101,16 @@ def delete_meeting(db: Session, meeting: Meeting) -> None:
     db.commit()
 
 
-def attach_audio(db: Session, meeting: Meeting, *, content_type: str | None, stream: BinaryIO) -> Meeting:
+def attach_audio(
+    db: Session, meeting: Meeting, *, content_type: str | None, stream: BinaryIO, filename: str | None = None
+) -> Meeting:
     """Сохраняет файл, переводит встречу в `uploaded`. Постановку в очередь делает вызывающий код."""
     if meeting.status != MeetingStatus.UPLOADING:
         raise ApiError(status.HTTP_409_CONFLICT, "audio_already_uploaded", "Аудио уже загружено")
-    media_type = (content_type or "").split(";")[0].strip().lower()
-    if media_type not in storage.CONTENT_TYPE_EXT:
+    media_type = storage.media_type_for(content_type, filename)
+    if media_type is None:
         raise ApiError(
-            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", "Поддерживаются m4a, ogg и wav"
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", storage.SUPPORTED_FORMATS_TEXT
         )
     try:
         path = storage.save_audio(
@@ -123,6 +126,19 @@ def attach_audio(db: Session, meeting: Meeting, *, content_type: str | None, str
     meeting.audio_content_type = media_type
     meeting.status = MeetingStatus.UPLOADED
     meeting.progress = 0.0
+    meeting.updated_at = utcnow()
+    db.commit()
+    db.refresh(meeting)
+    return meeting
+
+
+def start_resummarize(db: Session, meeting: Meeting) -> Meeting:
+    """Переводит готовую встречу в пересчёт итогов. Очередь ставит вызывающий код."""
+    if meeting.status != MeetingStatus.READY or meeting.summary_overview is None:
+        raise ApiError(status.HTTP_409_CONFLICT, "not_ready", "Встреча ещё обрабатывается")
+    meeting.status = MeetingStatus.SUMMARIZING
+    meeting.progress = 0.0
+    meeting.error = None
     meeting.updated_at = utcnow()
     db.commit()
     db.refresh(meeting)

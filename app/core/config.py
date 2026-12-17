@@ -23,9 +23,15 @@ class Settings(BaseSettings):
     storage_dir: Path = Path("./storage")
     max_upload_mb: int = 500
 
-    default_minutes_limit: int = 300
+    # Бесплатные минуты в месяц для нового аккаунта. Платные уровни — позже.
+    default_minutes_limit: int = 15
 
     fake_stage_sec: float = 3.0
+
+    # Хранить ли аудио после успешной обработки. По умолчанию нет: остаётся только текст
+    # (расшифровка, итоги, задачи), а место на сервере не растёт. Если обработка упала,
+    # аудио сохраняется всегда, чтобы её можно было повторить.
+    keep_audio: bool = False
 
     # Обработка записей: fake — демо-текст по таймеру, openrouter — настоящая нейросеть.
     ai_provider: Literal["fake", "openrouter"] = "fake"

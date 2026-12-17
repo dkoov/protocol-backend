@@ -13,6 +13,11 @@ os.environ["STORAGE_DIR"] = str(_tmp / "storage")
 os.environ["QUEUE_BACKEND"] = "sync"
 os.environ["FAKE_STAGE_SEC"] = "0"
 os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-32"
+# Тесты никогда не ходят в настоящую нейросеть, даже если в backend/.env лежит ключ.
+os.environ["AI_PROVIDER"] = "fake"
+os.environ["OPENROUTER_API_KEY"] = ""
+# В тестах создаётся много встреч по 10 минут — даём запас; лимит проверяется отдельно.
+os.environ["DEFAULT_MINUTES_LIMIT"] = "300"
 
 from app.core.db import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402

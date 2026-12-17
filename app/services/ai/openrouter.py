@@ -50,8 +50,12 @@ class OpenRouterClient:
         model: str,
         language: str | None,
         extra: dict[str, Any] | None = None,
+        keyterms: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Расшифровка с метками времени и спикерами. Возвращает ответ `verbose_json` как есть."""
+        """Расшифровка с метками времени и спикерами. Возвращает ответ `verbose_json` как есть.
+
+        [keyterms] — названия и имена из документов встречи: подсказка, как их писать.
+        """
         body: dict[str, Any] = {
             "model": model,
             "input_audio": {
@@ -63,6 +67,8 @@ class OpenRouterClient:
         }
         if language:
             body["language"] = language
+        if keyterms:
+            body["keyterms"] = [t[:100] for t in keyterms[:1000]]
         if extra:
             body = _deep_merge(body, extra)
         return self._post("/audio/transcriptions", body)
@@ -91,6 +97,7 @@ class OpenRouterClient:
 
     def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         last_error = "нет ответа"
+        last_status: int | None = None
         for attempt in range(self._retries + 1):
             try:
                 resp = self._http.post(self._base + path, json=body, headers=self._headers)
@@ -103,13 +110,14 @@ class OpenRouterClient:
                         return resp.json()
                     except ValueError as e:
                         raise AiError("Нейросеть вернула непонятный ответ") from e
+                last_status = resp.status_code
                 last_error = f"{resp.status_code} {_error_message(resp)}"
                 log.warning("openrouter %s: %s (попытка %d)", path, last_error, attempt + 1)
                 if resp.status_code not in RETRY_STATUSES:
                     break
             if attempt < self._retries:
                 time.sleep(2 * (attempt + 1))
-        raise AiError(_user_message(last_error))
+        raise AiError(_user_message(last_error), status_code=last_status)
 
 
 def parse_json_object(text: str) -> dict[str, Any]:
