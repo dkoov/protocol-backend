@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 
+from app.api import auth, users
 from app.core.config import get_settings
+from app.core.errors import install_error_handlers
 
 settings = get_settings()
 
@@ -19,6 +21,12 @@ app = FastAPI(
     description="Сервер приложения «Протокол». Контракт: openapi.yaml в корне репозитория.",
     lifespan=lifespan,
 )
+install_error_handlers(app)
+
+v1 = APIRouter(prefix="/v1")
+v1.include_router(auth.router)
+v1.include_router(users.router)
+app.include_router(v1)
 
 
 @app.get("/health", tags=["service"])
