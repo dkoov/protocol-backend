@@ -18,6 +18,12 @@ os.environ["AI_PROVIDER"] = "fake"
 os.environ["OPENROUTER_API_KEY"] = ""
 # В тестах создаётся много встреч по 10 минут — даём запас; лимит проверяется отдельно.
 os.environ["DEFAULT_MINUTES_LIMIT"] = "300"
+# Подтверждение почты проверяется отдельно в test_auth_email.py.
+os.environ["EMAIL_VERIFICATION"] = "false"
+os.environ["MAIL_PER_HOUR"] = "100000"
+os.environ["SMTP_HOST"] = ""
+os.environ["VK_CLIENT_ID"] = ""
+os.environ["YANDEX_CLIENT_ID"] = ""
 
 from app.core.db import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402

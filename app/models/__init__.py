@@ -7,9 +7,12 @@ from app.models.meeting import (
     Speaker,
 )
 from app.models.task import Task, TaskSource
-from app.models.user import RefreshToken, User
+from app.models.user import AuthCode, OAuthState, RefreshToken, User, UserIdentity
 
 __all__ = [
+    "AuthCode",
+    "OAuthState",
+    "UserIdentity",
     "PROCESSING_STATUSES",
     "Meeting",
     "MeetingDocument",

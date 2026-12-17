@@ -36,9 +36,25 @@ def enqueue_processing(meeting_id: uuid.UUID, mode: str = "full") -> None:
         process_meeting(str(meeting_id), mode)
         return
 
-    thread = threading.Thread(target=process_meeting, args=(str(meeting_id), mode), daemon=True)
+    thread = threading.Thread(target=_run_limited, args=(str(meeting_id), mode), daemon=True)
     thread.start()
-    log.info("meeting %s: %s запущена в фоновом потоке", meeting_id, mode)
+    log.info("meeting %s: %s поставлена в очередь", meeting_id, mode)
+
+
+_slots: threading.BoundedSemaphore | None = None
+_slots_lock = threading.Lock()
+
+
+def _run_limited(meeting_id: str, mode: str) -> None:
+    """Не больше MAX_PARALLEL_PROCESSING обработок одновременно, остальные ждут своей очереди."""
+    global _slots
+    with _slots_lock:
+        if _slots is None:
+            _slots = threading.BoundedSemaphore(max(1, get_settings().max_parallel_processing))
+    from app.services.processing import process_meeting
+
+    with _slots:
+        process_meeting(meeting_id, mode)
 
 
 def resume_interrupted_processing() -> int:

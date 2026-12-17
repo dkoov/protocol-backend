@@ -23,10 +23,37 @@ class Settings(BaseSettings):
     storage_dir: Path = Path("./storage")
     max_upload_mb: int = 500
 
+    # ---- вход ----
+    # Подтверждение почты кодом. Если SMTP не настроен, коды пишутся в лог сервера (для разработки).
+    email_verification: bool = True
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""  # «Протокол <noreply@...>»; по умолчанию — smtp_user
+    # Предохранитель для почтового ящика: больше писем в час не отправляем, чтобы ящик не сочли спамером,
+    # даже если кто-то начнёт массово регистрироваться на чужие адреса.
+    mail_per_hour: int = 60
+    # Внешний адрес API без /v1 — из него собираются redirect URI для VK и Яндекса.
+    public_base_url: str = "http://localhost:8000"
+    # Куда вернуть пользователя в приложение после входа через VK/Яндекс.
+    app_auth_redirect: str = "protokol://auth"
+    vk_client_id: str = ""
+    vk_service_token: str = ""  # для «конфиденциального» приложения VK; можно не задавать
+    yandex_client_id: str = ""
+    yandex_client_secret: str = ""
+
+    @property
+    def smtp_enabled(self) -> bool:
+        return bool(self.smtp_host and self.smtp_user and self.smtp_password)
+
     # Бесплатные минуты в месяц для нового аккаунта. Платные уровни — позже.
     default_minutes_limit: int = 15
 
     fake_stage_sec: float = 3.0
+    # Сколько записей обрабатывается одновременно (режим inline). Остальные ждут своей очереди —
+    # так несколько пользователей сразу не перегрузят одноядерный сервер.
+    max_parallel_processing: int = 2
 
     # Хранить ли аудио после успешной обработки. По умолчанию нет: остаётся только текст
     # (расшифровка, итоги, задачи), а место на сервере не растёт. Если обработка упала,

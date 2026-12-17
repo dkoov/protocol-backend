@@ -58,7 +58,10 @@ paths:
       tags: [auth]
       operationId: register
       summary: Регистрация
-      description: Создаёт пользователя и сразу возвращает токены. Требуется согласие на обработку данных.
+      description: |
+        Создаёт пользователя. Требуется согласие на обработку данных.
+        Если на сервере включено подтверждение почты, ответ — `202` и на почту уходит 6-значный код;
+        войти можно после `POST /auth/email/verify`. Неподтверждённую регистрацию можно повторить.
       security: []
       requestBody:
         required: true
@@ -73,6 +76,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
+        '202':
+          description: Нужно подтвердить почту кодом из письма
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterPending'
         '409':
           description: Email уже занят
           content:
@@ -109,8 +118,200 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
               example: { code: invalid_credentials, message: Неверный email или пароль }
+        '403':
+          description: Почта не подтверждена — сервер заново отправил код
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: email_not_verified, message: 'Подтвердите почту: мы отправили код на anna@example.ru' }
         '422':
           $ref: '#/components/responses/ValidationError'
+
+  /auth/email/verify:
+    post:
+      tags: [auth]
+      operationId: verifyEmail
+      summary: Подтвердить почту кодом из письма
+      description: Код из 6 цифр живёт 15 минут, не больше 5 попыток ввода. После подтверждения — сразу вход.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyEmailRequest'
+      responses:
+        '200':
+          description: Почта подтверждена, вход выполнен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Неверный или устаревший код
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: invalid_code, message: Неверный код }
+
+  /auth/email/resend:
+    post:
+      tags: [auth]
+      operationId: resendVerificationCode
+      summary: Отправить код ещё раз
+      description: Не чаще раза в минуту.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '204':
+          description: Код отправлен (или почта уже подтверждена)
+        '429':
+          description: Слишком часто
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: too_many_requests, message: Новый код можно запросить через 42 с }
+
+  /auth/password/forgot:
+    post:
+      tags: [auth]
+      operationId: forgotPassword
+      summary: Код для сброса пароля на почту
+      description: Отвечает одинаково, есть такой адрес или нет, — чтобы нельзя было перебирать почты.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '204':
+          description: Если адрес зарегистрирован, код отправлен
+        '429':
+          description: Слишком часто
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /auth/password/reset:
+    post:
+      tags: [auth]
+      operationId: resetPassword
+      summary: Новый пароль по коду из письма
+      description: Все прежние сессии пользователя завершаются. После сброса — сразу вход.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          description: Пароль изменён, вход выполнен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Неверный или устаревший код
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /auth/providers:
+    get:
+      tags: [auth]
+      operationId: getAuthProviders
+      summary: Какие способы входа включены
+      security: []
+      responses:
+        '200':
+          description: Включённые способы
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthProviders'
+
+  /auth/oauth/{provider}/start:
+    parameters:
+      - $ref: '#/components/parameters/OAuthProvider'
+    get:
+      tags: [auth]
+      operationId: oauthStart
+      summary: Начать вход через VK ID или Яндекс ID
+      description: |
+        Открывается в браузере. Сервер создаёт state и секретный code_verifier (PKCE) и перенаправляет
+        на страницу входа провайдера. Секреты VK и Яндекса хранятся только на сервере.
+      security: []
+      responses:
+        '302':
+          description: Переход на страницу входа провайдера
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /auth/oauth/{provider}/callback:
+    parameters:
+      - $ref: '#/components/parameters/OAuthProvider'
+    get:
+      tags: [auth]
+      operationId: oauthCallback
+      summary: Возврат от провайдера (вызывает браузер)
+      description: |
+        Сервер меняет код провайдера на пользователя (находит по привязке или по подтверждённой почте,
+        иначе создаёт) и отдаёт страницу, которая открывает приложение по ссылке
+        `protokol://auth?code=<одноразовый код>` или `protokol://auth?error=<текст>`.
+      security: []
+      parameters:
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: device_id, in: query, description: Только у VK ID, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: HTML-страница возврата в приложение
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /auth/oauth/exchange:
+    post:
+      tags: [auth]
+      operationId: oauthExchange
+      summary: Обменять одноразовый код из ссылки на токены
+      description: Код живёт 3 минуты и работает один раз.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        '200':
+          description: Вход выполнен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /auth/refresh:
     post:
@@ -736,6 +937,13 @@ components:
       bearerFormat: JWT
 
   parameters:
+    OAuthProvider:
+      name: provider
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [vk, yandex]
     MeetingId:
       name: meetingId
       in: path
@@ -859,6 +1067,62 @@ components:
           type: integer
           examples: [3600]
 
+    RegisterPending:
+      type: object
+      required: [verificationRequired, email]
+      properties:
+        verificationRequired:
+          type: boolean
+          const: true
+        email:
+          type: string
+          format: email
+
+    EmailRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    VerifyEmailRequest:
+      type: object
+      required: [email, code]
+      properties:
+        email:
+          type: string
+          format: email
+        code:
+          type: string
+          examples: ['482913']
+
+    ResetPasswordRequest:
+      type: object
+      required: [email, code, newPassword]
+      properties:
+        email:
+          type: string
+          format: email
+        code:
+          type: string
+        newPassword:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+
+    AuthProviders:
+      type: object
+      required: [email, vk, yandex]
+      properties:
+        email:
+          type: boolean
+        vk:
+          type: boolean
+        yandex:
+          type: boolean
+
     AuthResponse:
       type: object
       required: [user, tokens]
@@ -879,8 +1143,9 @@ components:
         name:
           type: string
         email:
-          type: string
+          type: [string, 'null']
           format: email
+          description: Может отсутствовать у входа через VK ID без доступа к почте
         minutesUsed:
           type: integer
           minimum: 0
