@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import Field
 
@@ -61,6 +62,8 @@ class CreateMeetingRequest(ApiModel):
     started_at: datetime
     duration_sec: int = Field(ge=1)
     marks: list[int] = Field(default_factory=list)
+    # «ru», «en» или «auto»; не передан — язык по умолчанию на сервере.
+    language: Literal["ru", "en", "auto"] | None = None
 
 
 class UpdateMeetingRequest(ApiModel):

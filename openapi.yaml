@@ -47,6 +47,8 @@ tags:
     description: Задачи, извлечённые из встреч
   - name: documents
     description: Документы к встрече, на которые опирается нейросеть
+  - name: billing
+    description: Тарифы, пакеты минут и оплата
 
 security:
   - bearerAuth: []
@@ -781,6 +783,60 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /meetings/{meetingId}/export:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    get:
+      tags: [meetings]
+      operationId: exportMeeting
+      summary: Протокол одним файлом
+      description: |
+        Word или PDF: название, дата, участники, кратко, решения, задачи, ход обсуждения и (по желанию)
+        расшифровка. Имя файла — в `Content-Disposition` (`filename*`, UTF-8).
+      parameters:
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [docx, pdf]
+            default: docx
+        - name: transcript
+          in: query
+          description: Добавить полную расшифровку
+          schema:
+            type: boolean
+            default: true
+        - name: tz
+          in: query
+          description: Часовой пояс для даты встречи (IANA), по умолчанию Europe/Moscow
+          schema:
+            type: string
+            maxLength: 64
+            examples: [Europe/Moscow]
+      responses:
+        '200':
+          description: Файл протокола
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Итоги ещё не готовы
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: not_ready, message: Протокол ещё не готов }
+
   /meetings/{meetingId}/resummarize:
     parameters:
       - $ref: '#/components/parameters/MeetingId'
@@ -813,6 +869,81 @@ paths:
               example: { code: not_ready, message: Встреча ещё обрабатывается }
 
   # ---------------------------------------------------------------- tasks
+  # ---------------------------------------------------------------- billing
+  /billing/products:
+    get:
+      tags: [billing]
+      operationId: listProducts
+      summary: Тарифы и пакеты минут
+      responses:
+        '200':
+          description: Что можно купить
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /billing/payments:
+    post:
+      tags: [billing]
+      operationId: createPayment
+      summary: Начать оплату
+      description: |
+        Создаёт платёж и возвращает `confirmationUrl` — страницу оплаты, которую приложение открывает
+        в браузере. После оплаты браузер возвращает в приложение по ссылке `protokol://billing?payment={id}`,
+        а приложение опрашивает `GET /billing/payments/{paymentId}`. Минуты начисляются один раз,
+        когда платёж переходит в `succeeded`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+      responses:
+        '201':
+          description: Платёж создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          description: Платёжная система не ответила
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /billing/payments/{paymentId}:
+    parameters:
+      - name: paymentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [billing]
+      operationId: getPayment
+      summary: Статус платежа
+      description: Пока платёж `pending`, сервер сам уточняет статус у платёжной системы.
+      responses:
+        '200':
+          description: Платёж
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /tasks:
     get:
       tags: [tasks]
@@ -1154,10 +1285,93 @@ components:
         minutesLimit:
           type: integer
           minimum: 0
-          description: Лимит минут тарифа в месяц
+          description: Лимит минут в этом месяце с учётом тарифа (у «Про» больше)
           examples: [300]
+        bonusMinutes:
+          type: integer
+          minimum: 0
+          description: Купленные минуты — не сгорают, тратятся после месячных
+          examples: [60]
+        plan:
+          type: string
+          enum: [free, pro]
+        proUntil:
+          type: [string, 'null']
+          format: date-time
+          description: До какого момента действует «Про»
         createdAt:
           type: string
+          format: date-time
+
+    # ------------------------------------------------------------ billing
+    Product:
+      type: object
+      required: [id, kind, title, description, priceRub, minutes, days]
+      properties:
+        id:
+          type: string
+          examples: [pro_month]
+        kind:
+          type: string
+          enum: [subscription, pack]
+        title:
+          type: string
+          examples: [Про на 30 дней]
+        description:
+          type: string
+        priceRub:
+          type: integer
+          examples: [299]
+        minutes:
+          type: integer
+          description: Для `subscription` — минут в месяц, для `pack` — сколько добавится
+        days:
+          type: integer
+          description: Срок действия `subscription`; у пакетов 0
+
+    ProductList:
+      type: object
+      required: [items, provider]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+        provider:
+          type: string
+          enum: [test, yookassa]
+          description: '`test` — учебная оплата без денег'
+
+    CreatePaymentRequest:
+      type: object
+      required: [productId]
+      properties:
+        productId:
+          type: string
+          maxLength: 32
+
+    Payment:
+      type: object
+      required: [id, productId, amountRub, status, confirmationUrl, createdAt, paidAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        productId:
+          type: string
+        amountRub:
+          type: integer
+        status:
+          type: string
+          enum: [pending, succeeded, canceled]
+        confirmationUrl:
+          type: [string, 'null']
+          format: uri
+        createdAt:
+          type: string
+          format: date-time
+        paidAt:
+          type: [string, 'null']
           format: date-time
 
     # ------------------------------------------------------------ meetings
@@ -1250,6 +1464,10 @@ components:
             type: integer
             minimum: 0
           default: []
+        language:
+          type: string
+          enum: [ru, en, auto]
+          description: Язык записи; `auto` — определить автоматически, не передан — язык сервера по умолчанию
 
     MeetingStatusResponse:
       type: object

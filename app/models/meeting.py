@@ -63,6 +63,8 @@ class Meeting(Base):
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     marks: Mapped[list[int]] = mapped_column(JSON, default=list)
+    # Язык записи: «ru», «en»…; пустая строка — определить автоматически, None — как на сервере.
+    language: Mapped[str | None] = mapped_column(String(8), nullable=True)
 
     audio_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     audio_content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)

@@ -1,4 +1,3 @@
-import math
 import uuid
 from datetime import datetime
 from typing import BinaryIO, Literal
@@ -11,7 +10,7 @@ from app.core.config import get_settings
 from app.core.errors import ApiError, not_found
 from app.models import PROCESSING_STATUSES, Meeting, MeetingStatus, User
 from app.models.common import utcnow
-from app.services import storage
+from app.services import billing, storage
 from app.services.pagination import decode_cursor, encode_cursor
 
 StatusFilter = Literal["ready", "processing", "failed"]
@@ -64,14 +63,16 @@ def list_meetings(
 
 
 def create_meeting(
-    db: Session, user: User, *, title: str, started_at: datetime, duration_sec: int, marks: list[int]
+    db: Session,
+    user: User,
+    *,
+    title: str,
+    started_at: datetime,
+    duration_sec: int,
+    marks: list[int],
+    language: str | None = None,
 ) -> Meeting:
-    minutes = math.ceil(duration_sec / 60)
-    user.roll_minutes_period()
-    if user.minutes_used + minutes > user.minutes_limit:
-        raise ApiError(
-            status.HTTP_403_FORBIDDEN, "minutes_limit_exceeded", "Лимит минут на этот месяц исчерпан"
-        )
+    billing.charge_minutes(user, duration_sec)
     meeting = Meeting(
         user_id=user.id,
         title=title,
@@ -79,8 +80,8 @@ def create_meeting(
         duration_sec=duration_sec,
         marks=sorted(marks),
         status=MeetingStatus.UPLOADING,
+        language="" if language == "auto" else language,
     )
-    user.minutes_used += minutes
     db.add(meeting)
     db.commit()
     db.refresh(meeting)

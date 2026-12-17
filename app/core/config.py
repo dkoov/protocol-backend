@@ -47,8 +47,18 @@ class Settings(BaseSettings):
     def smtp_enabled(self) -> bool:
         return bool(self.smtp_host and self.smtp_user and self.smtp_password)
 
-    # Бесплатные минуты в месяц для нового аккаунта. Платные уровни — позже.
+    # Бесплатные минуты в месяц для нового аккаунта.
     default_minutes_limit: int = 15
+    # Минуты в месяц, пока действует «Про».
+    pro_minutes_limit: int = 300
+
+    # Оплата: test — своя тестовая страница оплаты на этом сервере (деньги не списываются),
+    # yookassa — ЮKassa (в тестовом магазине — тестовые карты, в боевом — настоящие деньги).
+    billing_provider: Literal["test", "yookassa"] = "test"
+    yookassa_shop_id: str = ""
+    yookassa_secret_key: str = ""
+    # Куда страница «Оплата прошла» возвращает пользователя.
+    app_billing_redirect: str = "protokol://billing"
 
     fake_stage_sec: float = 3.0
     # Сколько записей обрабатывается одновременно (режим inline). Остальные ждут своей очереди —

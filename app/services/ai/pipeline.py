@@ -53,10 +53,13 @@ def run_pipeline(
     settings: Settings,
     client: OpenRouterClient,
     progress: Progress,
+    language: str | None = None,
 ) -> ProcessingResult:
+    """`language` — код языка записи («ru», «en»); пустая строка — модель определит сама."""
+    lang = settings.ai_language if language is None else (language or None)
     with tempfile.TemporaryDirectory(prefix="protokol-") as tmp:
         terms = key_terms([text for _, text in documents]) if documents else []
-        raw = transcribe_chunks(audio_path, Path(tmp), settings, client, progress, terms)
+        raw = transcribe_chunks(audio_path, Path(tmp), settings, client, progress, terms, lang)
     if not raw:
         raise AiError("В записи не найдено речи")
 
@@ -89,6 +92,7 @@ def transcribe_chunks(
     client: OpenRouterClient,
     progress: Progress,
     keyterms: list[str] | None = None,
+    language: str | None = None,
 ) -> list[RawSegment]:
     progress(MeetingStatus.TRANSCRIBING, 0.0)
     chunks = split_audio(audio_path, workdir, settings.ai_chunk_sec)
@@ -100,7 +104,7 @@ def transcribe_chunks(
             response = client.transcribe(
                 chunk.path,
                 model=settings.openrouter_stt_model,
-                language=settings.ai_language,
+                language=language,
                 extra=extra,
                 keyterms=terms,
             )
@@ -111,7 +115,7 @@ def transcribe_chunks(
             log.warning("модель расшифровки не приняла keyterms, продолжаем без них")
             terms = None
             response = client.transcribe(
-                chunk.path, model=settings.openrouter_stt_model, language=settings.ai_language, extra=extra
+                chunk.path, model=settings.openrouter_stt_model, language=language, extra=extra
             )
         result += segments_from_response(response, chunk_index=i, offset_sec=chunk.offset_sec)
         progress(MeetingStatus.TRANSCRIBING, (i + 1) / len(chunks))

@@ -35,6 +35,27 @@ class User(Base):
     minutes_period: Mapped[str] = mapped_column(
         String(7), default=lambda: current_period(), server_default=""
     )
+    # Купленные пакеты минут: не сгорают, тратятся, когда месячные закончились.
+    bonus_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # До какого момента действует «Про». Пусто или в прошлом — бесплатный тариф.
+    pro_until: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+    @property
+    def is_pro(self) -> bool:
+        return self.pro_until is not None and self.pro_until > utcnow()
+
+    @property
+    def plan(self) -> str:
+        return "pro" if self.is_pro else "free"
+
+    @property
+    def monthly_minutes_limit(self) -> int:
+        """Сколько минут даётся в этом месяце с учётом тарифа."""
+        from app.core.config import get_settings
+
+        if self.is_pro:
+            return max(self.minutes_limit, get_settings().pro_minutes_limit)
+        return self.minutes_limit
 
     def roll_minutes_period(self) -> None:
         """Новый месяц — новые минуты. Вызывается перед чтением или списанием минут."""
