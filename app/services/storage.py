@@ -18,18 +18,34 @@ CONTENT_TYPE_EXT = {
     "audio/wave": "wav",
 }
 
+_CHUNK = 1024 * 1024
+
+
+class FileTooLarge(Exception):
+    pass
+
 
 def _user_dir(user_id: uuid.UUID) -> Path:
     return get_settings().storage_dir / str(user_id)
 
 
-def save_audio(user_id: uuid.UUID, meeting_id: uuid.UUID, content_type: str, stream: BinaryIO) -> Path:
+def save_audio(
+    user_id: uuid.UUID, meeting_id: uuid.UUID, content_type: str, stream: BinaryIO, *, max_bytes: int
+) -> Path:
+    """Копирует поток в файл, следя за размером. При превышении файл удаляется."""
     ext = CONTENT_TYPE_EXT[content_type]
     directory = _user_dir(user_id)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{meeting_id}.{ext}"
+    written = 0
     with path.open("wb") as out:
-        shutil.copyfileobj(stream, out)
+        while chunk := stream.read(_CHUNK):
+            written += len(chunk)
+            if written > max_bytes:
+                out.close()
+                path.unlink(missing_ok=True)
+                raise FileTooLarge
+            out.write(chunk)
     return path
 
 

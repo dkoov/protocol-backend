@@ -35,7 +35,33 @@ docker compose up --build
 
 ## Тесты и линтер
 
+Тесты идут на временной SQLite, обработка в них синхронная (`QUEUE_BACKEND=sync`).
+
 ```bash
 uv run pytest
 uv run ruff check .
+```
+
+Прогнать их на Postgres: поднять базу и передать адрес через переменную окружения.
+
+```bash
+docker run -d --rm --name pg -e POSTGRES_USER=protokol -e POSTGRES_PASSWORD=protokol -e POSTGRES_DB=protokol -p 55432:5432 postgres:16-alpine
+```
+
+```bash
+DATABASE_URL=postgresql+psycopg://protokol:protokol@127.0.0.1:55432/protokol uv run pytest
+```
+
+## Структура
+
+```
+app/
+  main.py          точка входа FastAPI, подключение роутеров
+  core/            настройки, подключение к базе, безопасность (JWT, bcrypt), формат ошибок
+  models/          таблицы SQLAlchemy: users, refresh_tokens, meetings, speakers, segments, tasks
+  schemas/         Pydantic-схемы запросов и ответов (camelCase, как в контракте)
+  api/             роутеры по разделам контракта: auth, users, meetings, transcript, tasks
+  services/        логика: auth, meetings, transcript, tasks, storage (файлы), queue, processing
+alembic/           миграции
+tests/             pytest, HTTP-тесты через TestClient
 ```

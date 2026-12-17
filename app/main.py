@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 
-from app.api import auth, users
+from app.api import auth, meetings, tasks, transcript, users
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 
@@ -26,6 +26,9 @@ install_error_handlers(app)
 v1 = APIRouter(prefix="/v1")
 v1.include_router(auth.router)
 v1.include_router(users.router)
+v1.include_router(meetings.router)
+v1.include_router(transcript.router)
+v1.include_router(tasks.router)
 app.include_router(v1)
 
 
