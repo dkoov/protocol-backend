@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     queue_backend: Literal["inline", "rq"] = "inline"
     redis_url: str = "redis://localhost:6379/0"
 
-    jwt_secret: str = "dev-secret-change-me"
+    jwt_secret: str = "dev-secret-change-me-please-32-bytes-min"
     jwt_algorithm: str = "HS256"
     access_token_ttl_sec: int = 3600
     refresh_token_ttl_days: int = 30

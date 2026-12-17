@@ -1,0 +1,46 @@
+import os
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+# Настройки должны быть выставлены до импорта приложения: engine создаётся при импорте.
+_tmp = Path(tempfile.mkdtemp(prefix="protokol-test-"))
+os.environ["DATABASE_URL"] = f"sqlite:///{_tmp / 'test.db'}"
+os.environ["STORAGE_DIR"] = str(_tmp / "storage")
+os.environ["QUEUE_BACKEND"] = "inline"
+os.environ["FAKE_STAGE_SEC"] = "0"
+os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-32"
+
+from app.core.db import Base, engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_db() -> Iterator[None]:
+    Base.metadata.create_all(engine)
+    yield
+    Base.metadata.drop_all(engine)
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with TestClient(app) as c:
+        yield c
+
+
+def register(client: TestClient, email: str = "anna@example.ru", name: str = "Анна") -> dict:
+    r = client.post(
+        "/v1/auth/register",
+        json={"name": name, "email": email, "password": "password123", "consentGiven": True},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+@pytest.fixture
+def auth_headers(client: TestClient) -> dict[str, str]:
+    data = register(client)
+    return {"Authorization": f"Bearer {data['tokens']['accessToken']}"}

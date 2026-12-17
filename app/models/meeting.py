@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     JSON,
-    DateTime,
     Float,
     ForeignKey,
     ForeignKeyConstraint,
@@ -18,7 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
-from app.models.common import new_uuid, utcnow
+from app.models.common import UtcDateTime, new_uuid, utcnow
 
 if TYPE_CHECKING:
     from app.models.task import Task
@@ -58,7 +57,7 @@ class Meeting(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(200))
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime)
     duration_sec: Mapped[int] = mapped_column(Integer)
     status: Mapped[MeetingStatus] = mapped_column(String(20), default=MeetingStatus.UPLOADING, index=True)
     progress: Mapped[float] = mapped_column(Float, default=0.0)
@@ -71,8 +70,8 @@ class Meeting(Base):
     summary_overview: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_decisions: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)
 
     user: Mapped["User"] = relationship(back_populates="meetings")
     speakers: Mapped[list["Speaker"]] = relationship(

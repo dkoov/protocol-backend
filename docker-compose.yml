@@ -27,7 +27,7 @@ services:
       DATABASE_URL: postgresql+psycopg://protokol:protokol@db:5432/protokol
       QUEUE_BACKEND: rq
       REDIS_URL: redis://redis:6379/0
-      JWT_SECRET: dev-secret-change-me
+      JWT_SECRET: dev-secret-change-me-please-32-bytes-min
       STORAGE_DIR: /srv/storage
     ports:
       - "8000:8000"
