@@ -5,6 +5,7 @@ from fastapi import APIRouter, FastAPI
 from app.api import auth, meetings, tasks, transcript, users
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
+from app.services.queue import resume_interrupted_processing
 
 settings = get_settings()
 
@@ -12,6 +13,9 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
+    if settings.queue_backend == "inline":
+        # Фоновые потоки не переживают перезапуск — доделываем прерванные обработки.
+        resume_interrupted_processing()
     yield
 
 

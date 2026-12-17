@@ -27,6 +27,19 @@ class Settings(BaseSettings):
 
     fake_stage_sec: float = 3.0
 
+    # Обработка записей: fake — демо-текст по таймеру, openrouter — настоящая нейросеть.
+    ai_provider: Literal["fake", "openrouter"] = "fake"
+    ai_language: str = "ru"
+    ai_chunk_sec: int = 300
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    # Модель расшифровки должна уметь размечать спикеров. Какая справится лучше с русским,
+    # показывает проверка: `uv run python -m app.services.ai.check запись.m4a`.
+    # Дополнительные поля запроса у провайдеров разные, поэтому они задаются JSON-строкой.
+    openrouter_stt_model: str = "elevenlabs/scribe-v2"
+    openrouter_stt_extra: str = '{"diarize": true}'
+    openrouter_llm_model: str = "openai/gpt-5.6-luna"
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024

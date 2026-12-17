@@ -1,0 +1,20 @@
+# systemd-сервис сервера «Протокол». Копируется в /etc/systemd/system/protokol-api.service
+[Unit]
+Description=Protokol API (FastAPI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mark
+WorkingDirectory=/home/mark/protokol/backend
+EnvironmentFile=/home/mark/protokol/backend/.env
+# Слушает только локально: снаружи доступ через nginx по https://dkoov.ru/protokol/
+ExecStartPre=/home/mark/.local/bin/uv run alembic upgrade head
+ExecStart=/home/mark/.local/bin/uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --root-path /protokol --proxy-headers
+Restart=always
+RestartSec=3
+# Сервер делит машину с VPN — не даём ему съесть всю память.
+MemoryMax=900M
+
+[Install]
+WantedBy=multi-user.target
