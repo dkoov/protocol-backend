@@ -1,0 +1,104 @@
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Query, UploadFile, status
+
+from app.api.deps import CurrentUser, DbSession
+from app.schemas.meeting import (
+    CreateMeetingRequest,
+    MeetingOut,
+    MeetingPage,
+    MeetingStatusResponse,
+    UpdateMeetingRequest,
+)
+from app.services import meetings as svc
+from app.services.queue import enqueue_processing
+
+router = APIRouter(prefix="/meetings", tags=["meetings"])
+
+
+def to_meeting_out(m) -> MeetingOut:  # noqa: ANN001
+    summary = None
+    if m.summary_overview is not None:
+        summary = {"overview": m.summary_overview, "decisions": m.summary_decisions or []}
+    return MeetingOut(
+        id=m.id,
+        title=m.title,
+        started_at=m.started_at,
+        duration_sec=m.duration_sec,
+        status=m.status,
+        created_at=m.created_at,
+        speakers=m.speakers,
+        summary=summary,
+        marks=m.marks or [],
+        error=m.error,
+    )
+
+
+def to_status(m) -> MeetingStatusResponse:  # noqa: ANN001
+    return MeetingStatusResponse(
+        meeting_id=m.id, status=m.status, progress=m.progress, error=m.error, updated_at=m.updated_at
+    )
+
+
+@router.get("", response_model=MeetingPage)
+def list_meetings(
+    user: CurrentUser,
+    db: DbSession,
+    status_filter: Annotated[svc.StatusFilter | None, Query(alias="status")] = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> MeetingPage:
+    items, next_cursor = svc.list_meetings(
+        db, user, status_filter=status_filter, query=q, cursor=cursor, limit=limit
+    )
+    return MeetingPage(items=items, next_cursor=next_cursor)
+
+
+@router.post("", response_model=MeetingOut, status_code=status.HTTP_201_CREATED)
+def create_meeting(body: CreateMeetingRequest, user: CurrentUser, db: DbSession) -> MeetingOut:
+    meeting = svc.create_meeting(
+        db,
+        user,
+        title=body.title,
+        started_at=body.started_at,
+        duration_sec=body.duration_sec,
+        marks=body.marks,
+    )
+    return to_meeting_out(meeting)
+
+
+@router.get("/{meeting_id}", response_model=MeetingOut)
+def get_meeting(meeting_id: uuid.UUID, user: CurrentUser, db: DbSession) -> MeetingOut:
+    return to_meeting_out(svc.get_meeting(db, user, meeting_id, with_details=True))
+
+
+@router.patch("/{meeting_id}", response_model=MeetingOut)
+def update_meeting(
+    meeting_id: uuid.UUID, body: UpdateMeetingRequest, user: CurrentUser, db: DbSession
+) -> MeetingOut:
+    meeting = svc.get_meeting(db, user, meeting_id, with_details=True)
+    return to_meeting_out(svc.rename_meeting(db, meeting, body.title))
+
+
+@router.delete("/{meeting_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_meeting(meeting_id: uuid.UUID, user: CurrentUser, db: DbSession) -> None:
+    svc.delete_meeting(db, svc.get_meeting(db, user, meeting_id))
+
+
+@router.post(
+    "/{meeting_id}/audio", response_model=MeetingStatusResponse, status_code=status.HTTP_202_ACCEPTED
+)
+def upload_audio(
+    meeting_id: uuid.UUID, file: UploadFile, user: CurrentUser, db: DbSession
+) -> MeetingStatusResponse:
+    meeting = svc.get_meeting(db, user, meeting_id)
+    meeting = svc.attach_audio(db, meeting, content_type=file.content_type, stream=file.file)
+    enqueue_processing(meeting.id)
+    return to_status(meeting)
+
+
+@router.get("/{meeting_id}/status", response_model=MeetingStatusResponse)
+def get_status(meeting_id: uuid.UUID, user: CurrentUser, db: DbSession) -> MeetingStatusResponse:
+    return to_status(svc.get_meeting(db, user, meeting_id))

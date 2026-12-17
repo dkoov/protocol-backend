@@ -8,9 +8,9 @@ from fastapi.testclient import TestClient
 
 # Настройки должны быть выставлены до импорта приложения: engine создаётся при импорте.
 _tmp = Path(tempfile.mkdtemp(prefix="protokol-test-"))
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp / 'test.db'}"
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp / 'test.db'}")
 os.environ["STORAGE_DIR"] = str(_tmp / "storage")
-os.environ["QUEUE_BACKEND"] = "inline"
+os.environ["QUEUE_BACKEND"] = "sync"
 os.environ["FAKE_STAGE_SEC"] = "0"
 os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-32"
 

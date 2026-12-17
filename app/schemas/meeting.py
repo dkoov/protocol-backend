@@ -1,0 +1,58 @@
+import uuid
+from datetime import datetime
+
+from pydantic import Field
+
+from app.models import MeetingStatus
+from app.schemas.common import ApiModel
+
+
+class SpeakerOut(ApiModel):
+    id: str
+    name: str
+    color_index: int
+
+
+class SummaryOut(ApiModel):
+    overview: str
+    decisions: list[str]
+
+
+class MeetingCard(ApiModel):
+    id: uuid.UUID
+    title: str
+    started_at: datetime
+    duration_sec: int
+    status: MeetingStatus
+    created_at: datetime
+
+
+class MeetingOut(MeetingCard):
+    speakers: list[SpeakerOut]
+    summary: SummaryOut | None
+    marks: list[int]
+    error: str | None
+
+
+class MeetingPage(ApiModel):
+    items: list[MeetingCard]
+    next_cursor: str | None
+
+
+class CreateMeetingRequest(ApiModel):
+    title: str = Field(min_length=1, max_length=200)
+    started_at: datetime
+    duration_sec: int = Field(ge=1)
+    marks: list[int] = Field(default_factory=list)
+
+
+class UpdateMeetingRequest(ApiModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class MeetingStatusResponse(ApiModel):
+    meeting_id: uuid.UUID
+    status: MeetingStatus
+    progress: float
+    error: str | None
+    updated_at: datetime

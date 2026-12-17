@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./protokol.db"
 
-    queue_backend: Literal["inline", "rq"] = "inline"
+    queue_backend: Literal["inline", "rq", "sync"] = "inline"
     redis_url: str = "redis://localhost:6379/0"
 
     jwt_secret: str = "dev-secret-change-me-please-32-bytes-min"
