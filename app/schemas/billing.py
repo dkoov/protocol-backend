@@ -10,12 +10,10 @@ from app.schemas.common import ApiModel
 
 class ProductOut(ApiModel):
     id: str
-    kind: Literal["subscription", "pack"]
     title: str
     description: str
     price_rub: int
     minutes: int
-    days: int
 
 
 class ProductList(ApiModel):

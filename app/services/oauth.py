@@ -1,15 +1,15 @@
-"""Вход через VK ID и Яндекс ID.
+"""Вход через Яндекс ID.
 
 Схема для мобильного приложения, все секреты — только на сервере:
 1. Приложение открывает в браузере `GET /v1/auth/oauth/{provider}/start`.
-2. Сервер создаёт state и секретный code_verifier (PKCE) и перенаправляет на страницу входа VK/Яндекса.
-3. Провайдер возвращает браузер на `.../callback?code=...&state=...`. Сервер меняет код на токен провайдера,
+2. Сервер создаёт state и секретный code_verifier (PKCE) и перенаправляет на страницу входа Яндекса.
+3. Яндекс возвращает браузер на `.../callback?code=...&state=...`. Сервер меняет код на токен провайдера,
    узнаёт пользователя, находит или создаёт аккаунт и выдаёт одноразовый код.
 4. Страница callback открывает приложение по ссылке `protokol://auth?code=...`.
 5. Приложение меняет одноразовый код на наши токены: `POST /v1/auth/oauth/exchange`.
 
-Документация: https://id.vk.ru/about/business/go/docs/ru/vkid/latest/vk-id/connection/api-description
-и https://yandex.ru/dev/id/doc/ru/codes/code-url.
+Провайдер в адресе оставлен (`/oauth/yandex/...`), чтобы позже можно было добавить другой.
+Документация: https://yandex.ru/dev/id/doc/ru/codes/code-url.
 """
 
 import base64
@@ -33,7 +33,7 @@ from app.models.common import utcnow
 log = logging.getLogger(__name__)
 
 STATE_TTL = timedelta(minutes=10)
-PROVIDERS = ("vk", "yandex")
+PROVIDERS = ("yandex",)
 
 
 @dataclass
@@ -49,7 +49,7 @@ class OAuthFailed(Exception):
 
 def enabled_providers(settings: Settings | None = None) -> dict[str, bool]:
     s = settings or get_settings()
-    return {"vk": bool(s.vk_client_id), "yandex": bool(s.yandex_client_id and s.yandex_client_secret)}
+    return {"yandex": bool(s.yandex_client_id and s.yandex_client_secret)}
 
 
 def redirect_uri(provider: str) -> str:
@@ -78,16 +78,12 @@ def start(db: Session, provider: str) -> str:
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    if provider == "vk":
-        return "https://id.vk.ru/authorize?" + urlencode(
-            {**common, "client_id": settings.vk_client_id, "scope": "email"}
-        )
     return "https://oauth.yandex.ru/authorize?" + urlencode(
         {**common, "client_id": settings.yandex_client_id, "force_confirm": "no"}
     )
 
 
-def callback(db: Session, provider: str, *, code: str, state: str, device_id: str | None) -> User:
+def callback(db: Session, provider: str, *, code: str, state: str) -> User:
     """Обменивает код провайдера на пользователя «Протокола». Бросает OAuthFailed с понятным текстом."""
     _check_provider(provider)
     saved = db.get(OAuthState, state)
@@ -97,47 +93,16 @@ def callback(db: Session, provider: str, *, code: str, state: str, device_id: st
     db.delete(saved)
     db.commit()
     try:
-        external = _fetch_user(provider, code=code, state=state, verifier=verifier, device_id=device_id)
+        external = _fetch_user(code=code, verifier=verifier)
     except httpx.HTTPError as e:
         log.warning("oauth %s: сеть: %s", provider, e)
         raise OAuthFailed("Сервис входа не ответил. Попробуйте ещё раз") from e
     return _find_or_create_user(db, provider, external)
 
 
-def _fetch_user(
-    provider: str, *, code: str, state: str, verifier: str, device_id: str | None
-) -> ExternalUser:
+def _fetch_user(*, code: str, verifier: str) -> ExternalUser:
     settings = get_settings()
     with httpx.Client(timeout=15) as http:
-        if provider == "vk":
-            form = {
-                "grant_type": "authorization_code",
-                "code": code,
-                "code_verifier": verifier,
-                "client_id": settings.vk_client_id,
-                "device_id": device_id or "",
-                "redirect_uri": redirect_uri("vk"),
-                "state": state,
-            }
-            if settings.vk_service_token:
-                form["service_token"] = settings.vk_service_token
-            token = http.post("https://id.vk.ru/oauth2/auth", data=form).json()
-            access = token.get("access_token")
-            if not access:
-                log.warning("vk token error: %s", token.get("error_description") or token.get("error"))
-                raise OAuthFailed("VK ID не подтвердил вход")
-            info = http.post(
-                "https://id.vk.ru/oauth2/user_info",
-                data={"client_id": settings.vk_client_id, "access_token": access},
-            ).json()
-            user = info.get("user") or {}
-            if not user.get("user_id"):
-                raise OAuthFailed("VK ID не отдал данные пользователя")
-            name = (
-                " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x) or "Пользователь VK"
-            )
-            return ExternalUser(str(user["user_id"]), name, (user.get("email") or None))
-
         token = http.post(
             "https://oauth.yandex.ru/token",
             data={
@@ -181,11 +146,13 @@ def _find_or_create_user(db: Session, provider: str, ext: ExternalUser) -> User:
             email=email,
             email_verified=email is not None,
             minutes_limit=get_settings().default_minutes_limit,
+            # Под кнопкой «Войти с Яндекс ID» сказано, что вход означает согласие и принятие соглашения.
+            consented_at=utcnow(),
         )
         db.add(user)
         db.flush()
     elif not user.email_verified:
-        # Почту подтвердил VK/Яндекс — значит, она принадлежит этому человеку. Пароль у неподтверждённой
+        # Почту подтвердил Яндекс — значит, она принадлежит этому человеку. Пароль у неподтверждённой
         # регистрации мог задать кто угодно (почту ведь не подтвердили), поэтому его стираем:
         # иначе чужой человек, заранее зарегистрировавший эту почту, получил бы доступ к аккаунту.
         user.email_verified = True

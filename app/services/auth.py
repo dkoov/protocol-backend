@@ -37,14 +37,20 @@ def issue_tokens(db: Session, user: User) -> TokenPair:
     )
 
 
-def register(db: Session, *, name: str, email: str, password: str, consent_given: bool) -> User:
+def register(
+    db: Session, *, name: str, email: str, password: str, consent_given: bool, terms_accepted: bool
+) -> User:
     """Создаёт пользователя. При подтверждении почты он не войдёт, пока не введёт код из письма."""
+    missing = []
     if not consent_given:
+        missing.append(
+            {"field": "consentGiven", "message": "Нужно согласие на обработку персональных данных"}
+        )
+    if not terms_accepted:
+        missing.append({"field": "termsAccepted", "message": "Нужно принять пользовательское соглашение"})
+    if missing:
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "validation_error",
-            "Некорректные данные",
-            [{"field": "consentGiven", "message": "Нужно согласие на обработку персональных данных"}],
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "validation_error", "Некорректные данные", missing
         )
     settings = get_settings()
     email = email.lower()
@@ -59,6 +65,7 @@ def register(db: Session, *, name: str, email: str, password: str, consent_given
     user.name = name
     user.password_hash = hash_password(password)
     user.email_verified = not settings.email_verification
+    user.consented_at = utcnow()  # когда дано согласие: оператор должен уметь это показать
     db.commit()
     db.refresh(user)
     if not user.email_verified:

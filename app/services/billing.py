@@ -1,4 +1,4 @@
-"""Тарифы, пакеты минут и оплата.
+"""Пакеты минут и оплата.
 
 Как идёт покупка:
 1. Приложение просит `POST /billing/payments` — создаём платёж в статусе `pending`
@@ -18,7 +18,6 @@ import logging
 import math
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
 
 import httpx
 from fastapi import status
@@ -38,28 +37,17 @@ YOOKASSA_API = "https://api.yookassa.ru/v3"
 @dataclass(frozen=True)
 class Product:
     id: str
-    kind: str  # subscription | pack
     title: str
     description: str
     price_rub: int
     minutes: int
-    days: int = 0
 
 
 PRODUCTS: dict[str, Product] = {
     p.id: p
     for p in [
-        Product(
-            "pro_month",
-            "subscription",
-            "Про на 30 дней",
-            "300 минут в месяц вместо 15. Без автопродления — продлите, когда захотите.",
-            299,
-            minutes=300,
-            days=30,
-        ),
-        Product("pack_60", "pack", "60 минут", "Не сгорают. Тратятся, когда месячные закончились.", 99, 60),
-        Product("pack_300", "pack", "300 минут", "Не сгорают. Выгоднее на 30%.", 349, 300),
+        Product("pack_60", "60 минут", "Не сгорают. Тратятся, когда бесплатные закончились.", 139, 60),
+        Product("pack_300", "300 минут", "Не сгорают. Минута выходит вдвое дешевле.", 349, 300),
     ]
 }
 
@@ -71,14 +59,14 @@ def charge_minutes(user: User, duration_sec: int) -> None:
     """Списывает минуты за встречу: сначала месячные, потом купленные. Не хватает — 403."""
     minutes = math.ceil(duration_sec / 60)
     user.roll_minutes_period()
-    monthly_left = max(0, user.monthly_minutes_limit - user.minutes_used)
+    monthly_left = max(0, user.minutes_limit - user.minutes_used)
     from_month = min(minutes, monthly_left)
     from_bonus = minutes - from_month
     if from_bonus > user.bonus_minutes:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "minutes_limit_exceeded",
-            "Минуты закончились. Купите пакет минут или «Про» в Профиль → Тарифы и минуты",
+            "Минуты закончились. Купите пакет в Профиль → Купить минуты",
         )
     user.minutes_used += from_month
     user.bonus_minutes -= from_bonus
@@ -155,11 +143,7 @@ def set_status(db: Session, payment: Payment, new_status: PaymentStatus) -> Paym
 
 
 def _grant(user: User, product: Product) -> None:
-    if product.kind == "subscription":
-        start = user.pro_until if user.is_pro else utcnow()
-        user.pro_until = start + timedelta(days=product.days)
-    else:
-        user.bonus_minutes += product.minutes
+    user.bonus_minutes += product.minutes
 
 
 # ---------------------------------------------------------------- ЮKassa

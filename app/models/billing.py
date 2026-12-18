@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import ForeignKey, Integer, String, Uuid
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
 from app.models.common import UtcDateTime, new_uuid, utcnow
@@ -31,3 +31,9 @@ class Payment(Base):
     confirmation_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     paid_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+    user = relationship("User", lazy="joined")
+
+    @property
+    def user_email(self) -> str:
+        return (self.user.email or self.user.name) if self.user else ""

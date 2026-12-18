@@ -23,11 +23,11 @@ class User(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
     name: Mapped[str] = mapped_column(String(100))
-    # Почты может не быть: VK ID отдаёт её, только если пользователь разрешил.
+    # Почты может не быть, если при входе через Яндекс человек не дал доступ к ней.
     email: Mapped[str | None] = mapped_column(String(254), unique=True, index=True, nullable=True)
-    # Подтверждена ли почта кодом (или пришла подтверждённой от VK/Яндекса).
+    # Подтверждена ли почта кодом (или пришла подтверждённой от Яндекса).
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="1")
-    # Пароля нет у тех, кто входит только через VK/Яндекс.
+    # Пароля нет у тех, кто входит только через Яндекс.
     password_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
     minutes_used: Mapped[int] = mapped_column(Integer, default=0)
     minutes_limit: Mapped[int] = mapped_column(Integer, default=15)
@@ -37,25 +37,11 @@ class User(Base):
     )
     # Купленные пакеты минут: не сгорают, тратятся, когда месячные закончились.
     bonus_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # До какого момента действует «Про». Пусто или в прошлом — бесплатный тариф.
-    pro_until: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
-
-    @property
-    def is_pro(self) -> bool:
-        return self.pro_until is not None and self.pro_until > utcnow()
-
-    @property
-    def plan(self) -> str:
-        return "pro" if self.is_pro else "free"
-
-    @property
-    def monthly_minutes_limit(self) -> int:
-        """Сколько минут даётся в этом месяце с учётом тарифа."""
-        from app.core.config import get_settings
-
-        if self.is_pro:
-            return max(self.minutes_limit, get_settings().pro_minutes_limit)
-        return self.minutes_limit
+    # Когда дано согласие на обработку данных и принято соглашение (галочки при регистрации
+    # или нажатие «Войти с Яндекс ID» с предупреждением под кнопкой).
+    consented_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # Доступ в админку (/admin). Выдаётся командой `python -m app.admin.make_admin <почта>`.
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     def roll_minutes_period(self) -> None:
         """Новый месяц — новые минуты. Вызывается перед чтением или списанием минут."""
@@ -89,7 +75,7 @@ class RefreshToken(Base):
 
 
 class AuthCode(Base):
-    """Одноразовый код: подтверждение почты, сброс пароля или обмен после входа через VK/Яндекс.
+    """Одноразовый код: подтверждение почты, сброс пароля или обмен после входа через Яндекс.
 
     Храним только хеш. Коды из письма — 6 цифр, живут 15 минут, не больше 5 попыток ввода.
     """
@@ -107,7 +93,7 @@ class AuthCode(Base):
 
 
 class UserIdentity(Base):
-    """Привязка внешнего аккаунта (VK ID, Яндекс ID) к пользователю."""
+    """Привязка внешнего аккаунта (Яндекс ID) к пользователю."""
 
     __tablename__ = "user_identities"
     __table_args__ = (UniqueConstraint("provider", "subject"),)
@@ -120,7 +106,7 @@ class UserIdentity(Base):
 
 
 class OAuthState(Base):
-    """Начатый вход через VK/Яндекс: state из адреса и секретный code_verifier (PKCE) — только на сервере."""
+    """Начатый вход через Яндекс: state из адреса и секретный code_verifier (PKCE) — только на сервере."""
 
     __tablename__ = "oauth_states"
 

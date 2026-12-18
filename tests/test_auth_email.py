@@ -1,4 +1,4 @@
-"""Подтверждение почты кодом, сброс пароля, вход через VK/Яндекс (провайдеры подменены)."""
+"""Подтверждение почты кодом, сброс пароля, вход через Яндекс ID (Яндекс подменён)."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +16,13 @@ def verification_on(monkeypatch: pytest.MonkeyPatch) -> None:
 def reg(client: TestClient, email: str = "new@example.ru", password: str = "password123"):
     return client.post(
         "/v1/auth/register",
-        json={"name": "Новый", "email": email, "password": password, "consentGiven": True},
+        json={
+            "name": "Новый",
+            "email": email,
+            "password": password,
+            "consentGiven": True,
+            "termsAccepted": True,
+        },
     )
 
 
@@ -105,31 +111,28 @@ def test_password_reset(client: TestClient, verification_on: None) -> None:
     assert r.status_code == 401
 
 
-# ---------------------------------------------------------------- VK / Яндекс
+# ---------------------------------------------------------------- Яндекс ID
 
 
 @pytest.fixture
 def providers_on(monkeypatch: pytest.MonkeyPatch) -> dict:
     s = get_settings()
-    monkeypatch.setattr(s, "vk_client_id", "123")
     monkeypatch.setattr(s, "yandex_client_id", "abc")
     monkeypatch.setattr(s, "yandex_client_secret", "secret")
     monkeypatch.setattr(s, "public_base_url", "https://example.org/protokol")
-    who = {"user": oauth.ExternalUser("vk-1", "Анна Смирнова", "anna@example.ru")}
-    monkeypatch.setattr(oauth, "_fetch_user", lambda provider, **_k: who["user"])
+    who = {"user": oauth.ExternalUser("ya-1", "Анна Смирнова", "anna@example.ru")}
+    monkeypatch.setattr(oauth, "_fetch_user", lambda **_k: who["user"])
     return who
 
 
-def oauth_login(client: TestClient, provider: str = "vk") -> dict:
+def oauth_login(client: TestClient, provider: str = "yandex") -> dict:
     r = client.get(f"/v1/auth/oauth/{provider}/start", follow_redirects=False)
     assert r.status_code == 302
     location = r.headers["location"]
     state = location.split("state=")[1].split("&")[0]
     assert "redirect_uri=https%3A%2F%2Fexample.org%2Fprotokol%2Fv1%2Fauth%2Foauth%2F" in location
     assert "code_challenge_method=S256" in location
-    page = client.get(
-        f"/v1/auth/oauth/{provider}/callback", params={"code": "c", "state": state, "device_id": "d"}
-    )
+    page = client.get(f"/v1/auth/oauth/{provider}/callback", params={"code": "c", "state": state})
     assert page.status_code == 200
     target = page.text.split('href="')[1].split('"')[0].replace("&amp;", "&")
     assert target.startswith("protokol://auth?code=")
@@ -142,15 +145,17 @@ def oauth_login(client: TestClient, provider: str = "vk") -> dict:
 
 
 def test_providers_endpoint(client: TestClient, providers_on: dict) -> None:
-    assert client.get("/v1/auth/providers").json() == {"email": True, "vk": True, "yandex": True}
+    assert client.get("/v1/auth/providers").json() == {"email": True, "yandex": True}
 
 
 def test_providers_disabled_by_default(client: TestClient) -> None:
-    assert client.get("/v1/auth/providers").json() == {"email": True, "vk": False, "yandex": False}
+    assert client.get("/v1/auth/providers").json() == {"email": True, "yandex": False}
+    assert client.get("/v1/auth/oauth/yandex/start", follow_redirects=False).status_code == 404
+    # других способов входа нет
     assert client.get("/v1/auth/oauth/vk/start", follow_redirects=False).status_code == 404
 
 
-def test_vk_login_creates_user_and_reuses_it(client: TestClient, providers_on: dict) -> None:
+def test_yandex_login_creates_user_and_reuses_it(client: TestClient, providers_on: dict) -> None:
     first = oauth_login(client)
     assert first["user"]["name"] == "Анна Смирнова" and first["user"]["email"] == "anna@example.ru"
     second = oauth_login(client)
@@ -170,19 +175,19 @@ def test_oauth_takeover_of_unverified_email_is_blocked(
 ) -> None:
     # Злоумышленник регистрирует чужую почту, но подтвердить её не может.
     reg(client, email="anna@example.ru", password="attacker-pass")
-    oauth_login(client)  # настоящая Анна входит через VK
+    oauth_login(client)  # настоящая Анна входит через Яндекс
     r = client.post("/v1/auth/login", json={"email": "anna@example.ru", "password": "attacker-pass"})
     assert r.status_code == 401
 
 
-def test_vk_without_email(client: TestClient, providers_on: dict) -> None:
-    providers_on["user"] = oauth.ExternalUser("vk-2", "Олег", None)
+def test_yandex_without_email(client: TestClient, providers_on: dict) -> None:
+    providers_on["user"] = oauth.ExternalUser("ya-2", "Олег", None)
     data = oauth_login(client)
     assert data["user"]["email"] is None and data["user"]["name"] == "Олег"
 
 
 def test_oauth_bad_state_returns_error_to_app(client: TestClient, providers_on: dict) -> None:
-    page = client.get("/v1/auth/oauth/vk/callback", params={"code": "c", "state": "forged"})
+    page = client.get("/v1/auth/oauth/yandex/callback", params={"code": "c", "state": "forged"})
     assert "protokol://auth?error=" in page.text
 
 

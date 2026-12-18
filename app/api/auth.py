@@ -34,7 +34,12 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 )
 def register(body: RegisterRequest, db: DbSession):  # noqa: ANN201 — два варианта ответа
     user = auth_service.register(
-        db, name=body.name, email=body.email, password=body.password, consent_given=body.consent_given
+        db,
+        name=body.name,
+        email=body.email,
+        password=body.password,
+        consent_given=body.consent_given,
+        terms_accepted=body.terms_accepted,
     )
     if not user.email_verified:
         pending = RegisterPending(email=user.email)
@@ -80,7 +85,7 @@ def logout(body: RefreshRequest, db: DbSession, _user: CurrentUser) -> None:
     auth_service.logout(db, body.refresh_token)
 
 
-# ---------------------------------------------------------------- VK ID и Яндекс ID
+# ---------------------------------------------------------------- Яндекс ID
 
 
 @router.get("/providers", response_model=AuthProviders)
@@ -100,16 +105,15 @@ def oauth_callback(
     db: DbSession,
     code: str | None = None,
     state: str | None = None,
-    device_id: str | None = None,
     error: Annotated[str | None, Query()] = None,
 ) -> HTMLResponse:
-    """Сюда браузер возвращается от VK/Яндекса. Страница сразу открывает приложение."""
+    """Сюда браузер возвращается от Яндекса. Страница сразу открывает приложение."""
     app_url = get_settings().app_auth_redirect
     if error or not code or not state:
         target = app_url + "?" + urlencode({"error": "Вход отменён"})
     else:
         try:
-            user = oauth.callback(db, provider, code=code, state=state, device_id=device_id)
+            user = oauth.callback(db, provider, code=code, state=state)
             target = app_url + "?" + urlencode({"code": codes.issue_oauth_code(db, user.id)})
         except oauth.OAuthFailed as e:
             target = app_url + "?" + urlencode({"error": str(e)})

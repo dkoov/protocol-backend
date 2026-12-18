@@ -1,0 +1,22 @@
+{% extends "sqladmin/layout.html" %}
+{% block content_header %}
+<div class="row align-items-center"><div class="col"><h2 class="page-title">Статистика</h2></div></div>
+{% endblock %}
+{% block content %}
+{% macro card(title, value, hint="") %}
+<div class="col-sm-6 col-lg-3">
+  <div class="card"><div class="card-body">
+    <div class="subheader">{{ title }}</div>
+    <div class="h1 mb-1">{{ value }}</div>
+    {% if hint %}<div class="text-secondary">{{ hint }}</div>{% endif %}
+  </div></div>
+</div>
+{% endmacro %}
+<div class="row row-deck row-cards">
+  {{ card("Пользователи", stats.users, "+" ~ stats.users_week ~ " за неделю") }}
+  {{ card("Встречи", stats.meetings, stats.ready ~ " готово · " ~ stats.processing ~ " в обработке · " ~ stats.failed ~ " с ошибкой") }}
+  {{ card("Часов записей", stats.hours_total, stats.minutes_month ~ " мин потрачено в этом месяце") }}
+  {{ card("Оплат", stats.payments) }}
+  {{ card("Выручка", stats.revenue ~ " ₽", "учебная оплата — денег нет" if stats.test_billing else "через ЮKassa") }}
+</div>
+{% endblock %}

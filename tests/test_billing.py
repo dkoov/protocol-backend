@@ -1,5 +1,4 @@
 import uuid
-from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,7 +6,6 @@ from fastapi.testclient import TestClient
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.models import User
-from app.models.common import utcnow
 from app.services import billing
 from tests.conftest import register
 
@@ -47,17 +45,10 @@ def me(client: TestClient, headers: dict) -> dict:
 def test_products(client: TestClient, auth_headers: dict) -> None:
     r = client.get("/v1/billing/products", headers=auth_headers).json()
     assert r["provider"] == "test"
-    assert {p["id"] for p in r["items"]} == {"pro_month", "pack_60", "pack_300"}
-    pro = next(p for p in r["items"] if p["id"] == "pro_month")
-    assert pro == {
-        "id": "pro_month",
-        "kind": "subscription",
-        "title": "Про на 30 дней",
-        "description": pro["description"],
-        "priceRub": 299,
-        "minutes": 300,
-        "days": 30,
-    }
+    assert [(p["id"], p["priceRub"], p["minutes"]) for p in r["items"]] == [
+        ("pack_60", 139, 60),
+        ("pack_300", 349, 300),
+    ]
 
 
 def test_monthly_then_bonus_minutes(client: TestClient, auth_headers: dict) -> None:
@@ -66,7 +57,7 @@ def test_monthly_then_bonus_minutes(client: TestClient, auth_headers: dict) -> N
     r = new_meeting(client, auth_headers, 10)
     assert r.status_code == 403
     assert r.json()["code"] == "minutes_limit_exceeded"
-    assert "Тарифы и минуты" in r.json()["message"]
+    assert "Купить минуты" in r.json()["message"]
 
     paid = buy(client, auth_headers, "pack_60")
     assert paid["status"] == "succeeded" and paid["paidAt"]
@@ -75,28 +66,8 @@ def test_monthly_then_bonus_minutes(client: TestClient, auth_headers: dict) -> N
     # 5 месячных осталось, ещё 5 — из купленных
     assert new_meeting(client, auth_headers, 10).status_code == 201
     u = me(client, auth_headers)
-    assert (u["minutesUsed"], u["minutesLimit"], u["bonusMinutes"], u["plan"]) == (15, 15, 55, "free")
-
-
-def test_pro_extends_and_raises_limit(client: TestClient, auth_headers: dict) -> None:
-    set_limit("anna@example.ru", 15, used=15)
-    buy(client, auth_headers, "pro_month")
-    u = me(client, auth_headers)
-    assert (u["plan"], u["minutesLimit"]) == ("pro", 300)
-    first_until = u["proUntil"]
-    assert new_meeting(client, auth_headers, 60).status_code == 201
-
-    buy(client, auth_headers, "pro_month")  # продление считается от конца текущего «Про»
-    with SessionLocal() as db:
-        user = db.query(User).filter_by(email="anna@example.ru").one()
-        assert user.pro_until - utcnow() > timedelta(days=59)
-    assert me(client, auth_headers)["proUntil"] > first_until
-
-    with SessionLocal() as db:  # «Про» закончился — снова бесплатный лимит
-        user = db.query(User).filter_by(email="anna@example.ru").one()
-        user.pro_until = utcnow() - timedelta(minutes=1)
-        db.commit()
-    assert (me(client, auth_headers)["plan"], me(client, auth_headers)["minutesLimit"]) == ("free", 15)
+    assert (u["minutesUsed"], u["minutesLimit"], u["bonusMinutes"]) == (15, 15, 55)
+    assert "plan" not in u and "proUntil" not in u
 
 
 def test_cancel_and_double_submit(client: TestClient, auth_headers: dict) -> None:
@@ -140,7 +111,7 @@ def yookassa(monkeypatch: pytest.MonkeyPatch) -> dict:
 def test_yookassa_flow(client: TestClient, auth_headers: dict, yookassa: dict) -> None:
     payment = client.post("/v1/billing/payments", headers=auth_headers, json={"productId": "pack_300"}).json()
     assert payment["confirmationUrl"].startswith("https://yoomoney.ru/")
-    assert yookassa["created"][0][0] == 349
+    assert yookassa["created"][0][0] == 349  # pack_300
     assert yookassa["created"][0][1].endswith(f"/v1/billing/return/{payment['id']}")
     # учебная страница при ЮKassa закрыта
     assert client.get(f"/v1/billing/checkout/{payment['id']}").status_code == 404

@@ -22,7 +22,6 @@ os.environ["DEFAULT_MINUTES_LIMIT"] = "300"
 os.environ["EMAIL_VERIFICATION"] = "false"
 os.environ["MAIL_PER_HOUR"] = "100000"
 os.environ["SMTP_HOST"] = ""
-os.environ["VK_CLIENT_ID"] = ""
 os.environ["YANDEX_CLIENT_ID"] = ""
 
 from app.core.db import Base, engine  # noqa: E402
@@ -45,7 +44,13 @@ def client() -> Iterator[TestClient]:
 def register(client: TestClient, email: str = "anna@example.ru", name: str = "Анна") -> dict:
     r = client.post(
         "/v1/auth/register",
-        json={"name": name, "email": email, "password": "password123", "consentGiven": True},
+        json={
+            "name": name,
+            "email": email,
+            "password": "password123",
+            "consentGiven": True,
+            "termsAccepted": True,
+        },
     )
     assert r.status_code == 201, r.text
     return r.json()

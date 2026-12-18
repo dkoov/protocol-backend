@@ -48,7 +48,7 @@ tags:
   - name: documents
     description: Документы к встрече, на которые опирается нейросеть
   - name: billing
-    description: Тарифы, пакеты минут и оплата
+    description: Пакеты минут и оплата
 
 security:
   - bearerAuth: []
@@ -252,10 +252,10 @@ paths:
     get:
       tags: [auth]
       operationId: oauthStart
-      summary: Начать вход через VK ID или Яндекс ID
+      summary: Начать вход через Яндекс ID
       description: |
         Открывается в браузере. Сервер создаёт state и секретный code_verifier (PKCE) и перенаправляет
-        на страницу входа провайдера. Секреты VK и Яндекса хранятся только на сервере.
+        на страницу входа Яндекса. Секрет приложения хранится только на сервере.
       security: []
       responses:
         '302':
@@ -278,7 +278,6 @@ paths:
       parameters:
         - { name: code, in: query, schema: { type: string } }
         - { name: state, in: query, schema: { type: string } }
-        - { name: device_id, in: query, description: Только у VK ID, schema: { type: string } }
         - { name: error, in: query, schema: { type: string } }
       responses:
         '200':
@@ -874,7 +873,7 @@ paths:
     get:
       tags: [billing]
       operationId: listProducts
-      summary: Тарифы и пакеты минут
+      summary: Пакеты минут
       responses:
         '200':
           description: Что можно купить
@@ -1074,7 +1073,7 @@ components:
       required: true
       schema:
         type: string
-        enum: [vk, yandex]
+        enum: [yandex]
     MeetingId:
       name: meetingId
       in: path
@@ -1153,7 +1152,7 @@ components:
     # ------------------------------------------------------------ auth
     RegisterRequest:
       type: object
-      required: [name, email, password, consentGiven]
+      required: [name, email, password, consentGiven, termsAccepted]
       properties:
         name:
           type: string
@@ -1171,7 +1170,10 @@ components:
           maxLength: 128
         consentGiven:
           type: boolean
-          description: Согласие на обработку персональных данных. Без `true` регистрация отклоняется.
+          description: Согласие на обработку персональных данных (отдельная галочка). Без `true` регистрация отклоняется.
+        termsAccepted:
+          type: boolean
+          description: Принято пользовательское соглашение (отдельная галочка). Без `true` регистрация отклоняется.
 
     LoginRequest:
       type: object
@@ -1245,11 +1247,9 @@ components:
 
     AuthProviders:
       type: object
-      required: [email, vk, yandex]
+      required: [email, yandex]
       properties:
         email:
-          type: boolean
-        vk:
           type: boolean
         yandex:
           type: boolean
@@ -1276,7 +1276,7 @@ components:
         email:
           type: [string, 'null']
           format: email
-          description: Может отсутствовать у входа через VK ID без доступа к почте
+          description: Может отсутствовать, если при входе через Яндекс не дан доступ к почте
         minutesUsed:
           type: integer
           minimum: 0
@@ -1285,20 +1285,13 @@ components:
         minutesLimit:
           type: integer
           minimum: 0
-          description: Лимит минут в этом месяце с учётом тарифа (у «Про» больше)
-          examples: [300]
+          description: Бесплатных минут в месяц
+          examples: [15]
         bonusMinutes:
           type: integer
           minimum: 0
-          description: Купленные минуты — не сгорают, тратятся после месячных
+          description: Купленные минуты — не сгорают, тратятся после бесплатных
           examples: [60]
-        plan:
-          type: string
-          enum: [free, pro]
-        proUntil:
-          type: [string, 'null']
-          format: date-time
-          description: До какого момента действует «Про»
         createdAt:
           type: string
           format: date-time
@@ -1306,28 +1299,22 @@ components:
     # ------------------------------------------------------------ billing
     Product:
       type: object
-      required: [id, kind, title, description, priceRub, minutes, days]
+      required: [id, title, description, priceRub, minutes]
       properties:
         id:
           type: string
-          examples: [pro_month]
-        kind:
-          type: string
-          enum: [subscription, pack]
+          examples: [pack_60]
         title:
           type: string
-          examples: [Про на 30 дней]
+          examples: [60 минут]
         description:
           type: string
         priceRub:
           type: integer
-          examples: [299]
+          examples: [139]
         minutes:
           type: integer
-          description: Для `subscription` — минут в месяц, для `pack` — сколько добавится
-        days:
-          type: integer
-          description: Срок действия `subscription`; у пакетов 0
+          description: Сколько минут добавится на счёт
 
     ProductList:
       type: object
