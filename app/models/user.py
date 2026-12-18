@@ -8,6 +8,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.db import Base
 from app.models.common import UtcDateTime, new_uuid, utcnow
 
+
+def current_period() -> str:
+    return utcnow().strftime("%Y-%m")
+
+
 if TYPE_CHECKING:
     from app.models.meeting import Meeting
     from app.models.task import Task
@@ -21,7 +26,19 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(128))
     minutes_used: Mapped[int] = mapped_column(Integer, default=0)
-    minutes_limit: Mapped[int] = mapped_column(Integer, default=300)
+    minutes_limit: Mapped[int] = mapped_column(Integer, default=15)
+    # Месяц, за который посчитаны minutes_used, в виде "2026-11". Сменился месяц — счётчик обнуляется.
+    minutes_period: Mapped[str] = mapped_column(
+        String(7), default=lambda: current_period(), server_default=""
+    )
+
+    def roll_minutes_period(self) -> None:
+        """Новый месяц — новые минуты. Вызывается перед чтением или списанием минут."""
+        period = current_period()
+        if self.minutes_period != period:
+            self.minutes_period = period
+            self.minutes_used = 0
+
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 
     meetings: Mapped[list["Meeting"]] = relationship(back_populates="user", cascade="all, delete-orphan")

@@ -23,9 +23,28 @@ class Settings(BaseSettings):
     storage_dir: Path = Path("./storage")
     max_upload_mb: int = 500
 
-    default_minutes_limit: int = 300
+    # Бесплатные минуты в месяц для нового аккаунта. Платные уровни — позже.
+    default_minutes_limit: int = 15
 
     fake_stage_sec: float = 3.0
+
+    # Хранить ли аудио после успешной обработки. По умолчанию нет: остаётся только текст
+    # (расшифровка, итоги, задачи), а место на сервере не растёт. Если обработка упала,
+    # аудио сохраняется всегда, чтобы её можно было повторить.
+    keep_audio: bool = False
+
+    # Обработка записей: fake — демо-текст по таймеру, openrouter — настоящая нейросеть.
+    ai_provider: Literal["fake", "openrouter"] = "fake"
+    ai_language: str = "ru"
+    ai_chunk_sec: int = 300
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    # Модель расшифровки должна уметь размечать спикеров. Какая справится лучше с русским,
+    # показывает проверка: `uv run python -m app.services.ai.check запись.m4a`.
+    # Дополнительные поля запроса у провайдеров разные, поэтому они задаются JSON-строкой.
+    openrouter_stt_model: str = "elevenlabs/scribe-v2"
+    openrouter_stt_extra: str = '{"diarize": true}'
+    openrouter_llm_model: str = "openai/gpt-5.6-luna"
 
     @property
     def max_upload_bytes(self) -> int:

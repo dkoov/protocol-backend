@@ -45,6 +45,8 @@ tags:
     description: Расшифровка и спикеры
   - name: tasks
     description: Задачи, извлечённые из встреч
+  - name: documents
+    description: Документы к встрече, на которые опирается нейросеть
 
 security:
   - bearerAuth: []
@@ -328,8 +330,9 @@ paths:
       operationId: uploadMeetingAudio
       summary: Загрузить аудиофайл встречи
       description: |
-        Multipart-загрузка одним файлом. Допустимые форматы: `audio/mp4` (m4a/AAC),
-        `audio/ogg` (Opus), `audio/wav`. Максимум 500 МБ.
+        Multipart-загрузка одним файлом. Допустимые форматы: m4a/mp4 (AAC), mp3, ogg/opus, wav, flac, aac, webm.
+        Если тип в заголовке не указан (`application/octet-stream`), формат определяется по расширению имени файла.
+        Максимум 500 МБ.
 
         После успешной загрузки статус становится `uploaded`, обработка ставится в очередь.
         Повторная загрузка для встречи не в статусе `uploading` отклоняется с `409`.
@@ -347,7 +350,7 @@ paths:
                   description: Аудиофайл записи
             encoding:
               file:
-                contentType: audio/mp4, audio/ogg, audio/wav
+                contentType: audio/mp4, audio/mpeg, audio/ogg, audio/wav, audio/flac, audio/aac, audio/webm
       responses:
         '202':
           description: Файл принят, обработка поставлена в очередь
@@ -379,7 +382,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-              example: { code: unsupported_media_type, message: Поддерживаются m4a, ogg и wav }
+              example: { code: unsupported_media_type, message: 'Поддерживаются m4a, mp3, ogg, wav, flac, aac и webm' }
 
   /meetings/{meetingId}/status:
     parameters:
@@ -478,6 +481,135 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationError'
+
+  # ---------------------------------------------------------------- documents
+  /meetings/{meetingId}/documents:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    get:
+      tags: [documents]
+      operationId: listMeetingDocuments
+      summary: Документы встречи
+      responses:
+        '200':
+          description: Документы (без текста, только описание)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MeetingDocument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [documents]
+      operationId: uploadMeetingDocument
+      summary: Прикрепить документ
+      description: |
+        PDF, DOCX, TXT или MD до 20 МБ. Сервер извлекает из файла текст и хранит только его.
+        Документы, прикреплённые до окончания обработки, используются сразу: термины подсказываются
+        модели расшифровки, текст получает модель итогов. Прикреплённые позже применяются после
+        `POST /meetings/{meetingId}/resummarize`. Не больше 10 документов на встречу.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Документ прикреплён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingDocument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Достигнут лимит документов
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: too_many_documents, message: К встрече можно прикрепить не больше 10 документов }
+        '413':
+          description: Файл слишком большой
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '415':
+          description: Формат не поддерживается или в файле нет текста
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: unsupported_document, message: Поддерживаются PDF, DOCX, TXT и MD }
+
+  /meetings/{meetingId}/documents/{documentId}:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+      - name: documentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      tags: [documents]
+      operationId: deleteMeetingDocument
+      summary: Открепить документ
+      responses:
+        '204':
+          description: Удалено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /meetings/{meetingId}/resummarize:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    post:
+      tags: [meetings]
+      operationId: resummarizeMeeting
+      summary: Пересчитать итоги
+      description: |
+        Заново составляет итоги, решения, темы и задачи по готовой расшифровке и текущим документам.
+        Звук заново не распознаётся. Встреча переходит в `summarizing`, дальше — как обычная обработка:
+        клиент опрашивает `/status`. Задачи, извлечённые прошлой обработкой, заменяются новыми;
+        добавленные вручную остаются.
+      responses:
+        '202':
+          description: Пересчёт поставлен в очередь
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingStatusResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Встреча ещё не готова
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: not_ready, message: Встреча ещё обрабатывается }
 
   # ---------------------------------------------------------------- tasks
   /tasks:
@@ -944,6 +1076,40 @@ components:
           description: Принятые решения, по одному на элемент
           items:
             type: string
+        topics:
+          type: array
+          description: Подробный протокол — обсуждённые темы по порядку
+          items:
+            $ref: '#/components/schemas/SummaryTopic'
+
+    SummaryTopic:
+      type: object
+      required: [title, summary]
+      properties:
+        title:
+          type: string
+          examples: [Воронка продаж за неделю]
+        summary:
+          type: string
+          description: Что обсудили и к чему пришли, 2–5 предложений
+
+    # ------------------------------------------------------------ documents
+    MeetingDocument:
+      type: object
+      required: [id, filename, charCount, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+          examples: [Регламент закупок.pdf]
+        charCount:
+          type: integer
+          description: Сколько символов текста извлечено
+        createdAt:
+          type: string
+          format: date-time
 
     # ------------------------------------------------------------ tasks
     Task:
