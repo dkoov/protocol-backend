@@ -162,6 +162,7 @@ def _run_openrouter(meeting: Meeting, documents, settings, progress) -> Processi
         settings=settings,
         client=make_client(settings),
         progress=progress,
+        language=meeting.language,
     )
 
 

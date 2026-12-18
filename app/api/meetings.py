@@ -1,9 +1,13 @@
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Query, UploadFile, status
+from fastapi import APIRouter, Query, Response, UploadFile, status
+from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
+from app.core.errors import ApiError
+from app.models import Task
 from app.schemas.meeting import (
     CreateMeetingRequest,
     MeetingOut,
@@ -11,6 +15,7 @@ from app.schemas.meeting import (
     MeetingStatusResponse,
     UpdateMeetingRequest,
 )
+from app.services import export
 from app.services import meetings as svc
 from app.services.queue import enqueue_processing
 
@@ -69,6 +74,7 @@ def create_meeting(body: CreateMeetingRequest, user: CurrentUser, db: DbSession)
         started_at=body.started_at,
         duration_sec=body.duration_sec,
         marks=body.marks,
+        language=body.language,
     )
     return to_meeting_out(meeting)
 
@@ -117,3 +123,33 @@ def resummarize(meeting_id: uuid.UUID, user: CurrentUser, db: DbSession) -> Meet
     meeting = svc.start_resummarize(db, svc.get_meeting(db, user, meeting_id))
     enqueue_processing(meeting.id, "resummarize")
     return to_status(meeting)
+
+
+EXPORT_TYPES = {
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pdf": "application/pdf",
+}
+
+
+@router.get(
+    "/{meeting_id}/export",
+    response_class=Response,
+    responses={200: {"content": {t: {} for t in EXPORT_TYPES.values()}}},
+)
+def export_meeting(
+    meeting_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbSession,
+    fmt: Annotated[Literal["docx", "pdf"], Query(alias="format")] = "docx",
+    transcript: bool = True,
+    tz: Annotated[str | None, Query(max_length=64)] = None,
+) -> Response:
+    meeting = svc.get_meeting(db, user, meeting_id, with_details=True)
+    if meeting.summary_overview is None:
+        raise ApiError(status.HTTP_409_CONFLICT, "not_ready", "Протокол ещё не готов")
+    tasks = list(db.scalars(select(Task).where(Task.meeting_id == meeting.id)))
+    protocol = export.build_protocol(meeting, tasks, tz=tz, with_transcript=transcript)
+    body = export.to_pdf(protocol) if fmt == "pdf" else export.to_docx(protocol)
+    name = export.file_name(meeting.title, fmt)
+    disposition = f"attachment; filename=\"protocol.{fmt}\"; filename*=UTF-8''{quote(name)}"
+    return Response(body, media_type=EXPORT_TYPES[fmt], headers={"Content-Disposition": disposition})

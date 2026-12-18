@@ -29,3 +29,35 @@ class TokenPair(ApiModel):
 class AuthResponse(ApiModel):
     user: UserOut
     tokens: TokenPair
+
+
+class RegisterPending(ApiModel):
+    """Ответ на регистрацию, когда нужно подтвердить почту кодом из письма."""
+
+    verification_required: bool = True
+    email: str
+
+
+class EmailRequest(ApiModel):
+    email: EmailStr
+
+
+class VerifyEmailRequest(ApiModel):
+    email: EmailStr
+    code: str = Field(min_length=4, max_length=10)
+
+
+class ResetPasswordRequest(ApiModel):
+    email: EmailStr
+    code: str = Field(min_length=4, max_length=10)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class OAuthExchangeRequest(ApiModel):
+    code: str = Field(min_length=10, max_length=200)
+
+
+class AuthProviders(ApiModel):
+    email: bool = True
+    vk: bool
+    yandex: bool
