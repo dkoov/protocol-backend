@@ -46,11 +46,12 @@ class Settings(BaseSettings):
         return bool(self.smtp_host and self.smtp_user and self.smtp_password)
 
     # Бесплатные минуты в месяц для нового аккаунта.
-    default_minutes_limit: int = 15
+    default_minutes_limit: int = 20
 
-    # Оплата пакетов минут: test — своя тестовая страница оплаты на этом сервере (деньги не списываются),
+    # Оплата пакетов минут: off — оплаты нет, приложение показывает цены с пометкой «скоро»;
+    # test — своя тестовая страница оплаты на этом сервере (деньги не списываются);
     # yookassa — ЮKassa (в тестовом магазине — тестовые карты, в боевом — настоящие деньги).
-    billing_provider: Literal["test", "yookassa"] = "test"
+    billing_provider: Literal["off", "test", "yookassa"] = "off"
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""
     # Куда страница «Оплата прошла» возвращает пользователя.

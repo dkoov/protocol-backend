@@ -32,6 +32,7 @@ from app.services.ai.types import (
     ResultTopic,
     Summary,
 )
+from app.services import billing
 from app.services.storage import delete_file
 
 log = logging.getLogger(__name__)
@@ -138,6 +139,8 @@ def process_meeting(meeting_id: str, mode: str = "full") -> None:
             else:
                 meeting.status = MeetingStatus.FAILED
                 meeting.error = message
+                # Протокола нет — минуты за эту встречу возвращаем.
+                billing.refund_minutes(meeting.user, meeting)
             meeting.updated_at = utcnow()
             db.commit()
     finally:

@@ -50,6 +50,8 @@ class MeetingOut(MeetingCard):
     summary: SummaryOut | None
     marks: list[int]
     error: str | None
+    # Обработка не удалась и минуты за встречу вернули на счёт.
+    minutes_refunded: bool = False
 
 
 class MeetingPage(ApiModel):
@@ -76,3 +78,4 @@ class MeetingStatusResponse(ApiModel):
     progress: float
     error: str | None
     updated_at: datetime
+    minutes_refunded: bool = False
