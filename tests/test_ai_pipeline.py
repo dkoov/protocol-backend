@@ -144,7 +144,7 @@ def test_real_pipeline_unifies_speakers_and_saves_protocol(
 ) -> None:
     fake = ScriptedClient()
     openrouter_mode["client"] = fake
-    m = create(client, auth_headers, duration=6)  # 2026-11-17, вторник
+    m = create(client, auth_headers, duration=16)  # 2026-11-17, вторник
     upload_wav(client, auth_headers, m["id"], make_wav(tmp_path / "a.wav", 6))
 
     assert len(fake.stt_calls) == 2  # 6 секунд кусками по 3
@@ -177,7 +177,7 @@ def test_unify_failure_keeps_chunk_speakers(
     client: TestClient, auth_headers: dict, openrouter_mode: dict, tmp_path: Path
 ) -> None:
     openrouter_mode["client"] = ScriptedClient(unify_answer=AiError("сбой"))
-    m = create(client, auth_headers, duration=6)
+    m = create(client, auth_headers, duration=16)
     upload_wav(client, auth_headers, m["id"], make_wav(tmp_path / "a.wav", 6))
     full = client.get(f"/v1/meetings/{m['id']}", headers=auth_headers).json()
     assert full["status"] == "ready"
@@ -191,7 +191,7 @@ def test_missing_api_key_fails_meeting_with_clear_message(
     settings = get_settings()
     monkeypatch.setattr(settings, "ai_provider", "openrouter")
     monkeypatch.setattr(settings, "openrouter_api_key", "")
-    m = create(client, auth_headers, duration=2)
+    m = create(client, auth_headers, duration=16)
     upload_wav(client, auth_headers, m["id"], make_wav(tmp_path / "a.wav", 2))
     st = client.get(f"/v1/meetings/{m['id']}/status", headers=auth_headers).json()
     assert st["status"] == "failed"
@@ -410,7 +410,7 @@ def test_documents_reach_transcription_and_summary(
 ) -> None:
     fake = ScriptedClient()
     openrouter_mode["client"] = fake
-    m = create(client, auth_headers, duration=6)
+    m = create(client, auth_headers, duration=16)
     text = "Договор с ООО «Альфа-Логистик». Ответственный — Олег Петров. Пункт 4.2: скидка до 10%."
     assert (
         upload_doc(client, auth_headers, m["id"], "Договор.txt", text.encode(), "text/plain").status_code
@@ -430,7 +430,7 @@ def test_keyterms_rejected_by_model_falls_back(
 ) -> None:
     fake = ScriptedClient(reject_keyterms=True)
     openrouter_mode["client"] = fake
-    m = create(client, auth_headers, duration=6)
+    m = create(client, auth_headers, duration=16)
     upload_doc(client, auth_headers, m["id"], "d.txt", "Компания «Вектор»".encode(), "text/plain")
     upload_wav(client, auth_headers, m["id"], make_wav(tmp_path / "a.wav", 6))
     assert client.get(f"/v1/meetings/{m['id']}/status", headers=auth_headers).json()["status"] == "ready"

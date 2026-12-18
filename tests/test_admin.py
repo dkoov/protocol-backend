@@ -84,7 +84,7 @@ def test_admin_sends_password_reset(client: TestClient, auth_headers: dict) -> N
 
 
 def test_legal_pages(client: TestClient) -> None:
-    for path, words in [("/legal/privacy", "Нидерланды"), ("/legal/terms", "15 минут")]:
+    for path, words in [("/legal/privacy", "Нидерланды"), ("/legal/terms", "20 минут")]:
         r = client.get(path)
         assert r.status_code == 200 and words in r.text
 

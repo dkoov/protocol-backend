@@ -26,11 +26,13 @@ class User(Base):
     # Почты может не быть, если при входе через Яндекс человек не дал доступ к ней.
     email: Mapped[str | None] = mapped_column(String(254), unique=True, index=True, nullable=True)
     # Подтверждена ли почта кодом (или пришла подтверждённой от Яндекса).
+    # Новая почта, которую пользователь подтверждает кодом из письма (смена почты в профиле).
+    pending_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="1")
     # Пароля нет у тех, кто входит только через Яндекс.
     password_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
     minutes_used: Mapped[int] = mapped_column(Integer, default=0)
-    minutes_limit: Mapped[int] = mapped_column(Integer, default=15)
+    minutes_limit: Mapped[int] = mapped_column(Integer, default=20)
     # Месяц, за который посчитаны minutes_used, в виде "2026-11". Сменился месяц — счётчик обнуляется.
     minutes_period: Mapped[str] = mapped_column(
         String(7), default=lambda: current_period(), server_default=""

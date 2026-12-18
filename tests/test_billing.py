@@ -57,7 +57,7 @@ def test_monthly_then_bonus_minutes(client: TestClient, auth_headers: dict) -> N
     r = new_meeting(client, auth_headers, 10)
     assert r.status_code == 403
     assert r.json()["code"] == "minutes_limit_exceeded"
-    assert "Купить минуты" in r.json()["message"]
+    assert "Купите пакет" in r.json()["message"]
 
     paid = buy(client, auth_headers, "pack_60")
     assert paid["status"] == "succeeded" and paid["paidAt"]
@@ -136,3 +136,17 @@ def test_yookassa_flow(client: TestClient, auth_headers: dict, yookassa: dict) -
     )
     assert me(client, auth_headers)["bonusMinutes"] == 300
     assert client.post("/v1/billing/yookassa/notifications", content=b"oops").json() == {"ok": False}
+
+
+def test_payments_off_shows_prices_but_refuses_payment(client, auth_headers, monkeypatch):
+    """BILLING_PROVIDER=off: цены видны, а создать платёж нельзя — понятный ответ 503."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "billing_provider", "off")
+    r = client.get("/v1/billing/products", headers=auth_headers)
+    assert r.status_code == 200
+    assert r.json()["provider"] == "off"
+    assert r.json()["items"]
+    r = client.post("/v1/billing/payments", json={"productId": r.json()["items"][0]["id"]}, headers=auth_headers)
+    assert r.status_code == 503
+    assert r.json()["code"] == "payments_unavailable"

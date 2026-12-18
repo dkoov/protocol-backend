@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     Float,
     ForeignKey,
     ForeignKeyConstraint,
@@ -63,6 +64,12 @@ class Meeting(Base):
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     marks: Mapped[list[int]] = mapped_column(JSON, default=list)
+    # Сколько минут списано за встречу: из месячных и из купленных, в каком месяце.
+    # Если распознать речь не удалось — минуты возвращаются, minutes_refunded = True.
+    minutes_charged_month: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    minutes_charged_bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    minutes_period: Mapped[str] = mapped_column(String(7), default="", server_default="")
+    minutes_refunded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # Язык записи: «ru», «en»…; пустая строка — определить автоматически, None — как на сервере.
     language: Mapped[str | None] = mapped_column(String(8), nullable=True)
 

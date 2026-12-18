@@ -389,6 +389,97 @@ paths:
           description: Аккаунт удалён
         '401':
           $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags: [users]
+      operationId: updateCurrentUser
+      summary: Сменить имя
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        '200':
+          description: Пользователь с новым именем
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /users/me/email:
+    post:
+      tags: [users]
+      operationId: changeEmail
+      summary: Сменить почту
+      description: |
+        Если сервер подтверждает почту (`EMAIL_VERIFICATION=true`), на новый адрес уходит код,
+        а почта меняется после `POST /users/me/email/confirm`. Иначе — сразу.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '200':
+          description: Результат
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, verificationRequired]
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+                  verificationRequired: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Почта уже занята (`email_taken`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /users/me/email/confirm:
+    post:
+      tags: [users]
+      operationId: confirmEmailChange
+      summary: Подтвердить новую почту кодом из письма
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200':
+          description: Почта сменилась
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: Неверный или устаревший код (`invalid_code`, `code_expired`, `no_pending_email`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   # ---------------------------------------------------------------- meetings
   /meetings:
@@ -1326,8 +1417,8 @@ components:
             $ref: '#/components/schemas/Product'
         provider:
           type: string
-          enum: [test, yookassa]
-          description: '`test` — учебная оплата без денег'
+          enum: ['off', test, yookassa]
+          description: '`off` — оплаты пока нет, цены для справки (POST /billing/payments отвечает 503 payments_unavailable); `test` — учебная оплата без денег'
 
     CreatePaymentRequest:
       type: object
@@ -1428,6 +1519,9 @@ components:
             error:
               type: [string, 'null']
               description: Причина сбоя при статусе `failed`
+            minutesRefunded:
+              type: boolean
+              description: Обработка не удалась, минуты за встречу вернули на счёт
 
     CreateMeetingRequest:
       type: object
@@ -1444,6 +1538,7 @@ components:
         durationSec:
           type: integer
           minimum: 1
+          description: Короче 15 секунд — 422 `recording_too_short`, минуты не списываются
           examples: [1934]
         marks:
           type: array
@@ -1478,8 +1573,12 @@ components:
         updatedAt:
           type: string
           format: date-time
+        minutesRefunded:
+          type: boolean
+          description: Обработка не удалась, минуты за встречу вернули на счёт
 
     # ------------------------------------------------------------ transcript
+
     Speaker:
       type: object
       required: [id, name, colorIndex]

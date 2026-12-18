@@ -13,6 +13,9 @@ from app.models.common import utcnow
 from app.services import billing, storage
 from app.services.pagination import decode_cursor, encode_cursor
 
+# Короче этого речь не распознать — такую запись не принимаем и минуты не списываем.
+MIN_DURATION_SEC = 15
+
 StatusFilter = Literal["ready", "processing", "failed"]
 
 
@@ -72,8 +75,17 @@ def create_meeting(
     marks: list[int],
     language: str | None = None,
 ) -> Meeting:
-    billing.charge_minutes(user, duration_sec)
+    if duration_sec < MIN_DURATION_SEC:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "recording_too_short",
+            f"Запись слишком короткая: нужно хотя бы {MIN_DURATION_SEC} секунд речи",
+        )
+    from_month, from_bonus = billing.charge_minutes(user, duration_sec)
     meeting = Meeting(
+        minutes_charged_month=from_month,
+        minutes_charged_bonus=from_bonus,
+        minutes_period=user.minutes_period,
         user_id=user.id,
         title=title,
         started_at=started_at,

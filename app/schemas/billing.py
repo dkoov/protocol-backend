@@ -18,8 +18,8 @@ class ProductOut(ApiModel):
 
 class ProductList(ApiModel):
     items: list[ProductOut]
-    # test — оплата учебная, деньги не списываются; приложение показывает об этом плашку.
-    provider: Literal["test", "yookassa"]
+    # off — оплаты пока нет (цены только для справки); test — учебная, деньги не списываются.
+    provider: Literal["off", "test", "yookassa"]
 
 
 class CreatePaymentRequest(ApiModel):

@@ -55,8 +55,11 @@ PRODUCTS: dict[str, Product] = {
 # ---------------------------------------------------------------- списание минут
 
 
-def charge_minutes(user: User, duration_sec: int) -> None:
-    """Списывает минуты за встречу: сначала месячные, потом купленные. Не хватает — 403."""
+def charge_minutes(user: User, duration_sec: int) -> tuple[int, int]:
+    """Списывает минуты за встречу: сначала месячные, потом купленные. Не хватает — 403.
+
+    Возвращает (из месячных, из купленных) — чтобы при неудачной обработке вернуть ровно столько же.
+    """
     minutes = math.ceil(duration_sec / 60)
     user.roll_minutes_period()
     monthly_left = max(0, user.minutes_limit - user.minutes_used)
@@ -66,10 +69,27 @@ def charge_minutes(user: User, duration_sec: int) -> None:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "minutes_limit_exceeded",
-            "Минуты закончились. Купите пакет в Профиль → Купить минуты",
+            "Бесплатные минуты на этот месяц закончились. Новые появятся 1-го числа"
+            if get_settings().billing_provider == "off"
+            else "Минуты закончились. Купите пакет в Профиль → Минуты и тарифы",
         )
     user.minutes_used += from_month
     user.bonus_minutes -= from_bonus
+    return from_month, from_bonus
+
+
+def refund_minutes(user: User, meeting) -> None:  # noqa: ANN001 — Meeting, без циклического импорта
+    """Возвращает минуты за встречу, которую не удалось обработать. Повторно не возвращает.
+
+    Месячные возвращаются, только если месяц ещё тот же (в новом месяце счётчик и так обнулился).
+    """
+    if meeting.minutes_refunded:
+        return
+    user.roll_minutes_period()
+    if meeting.minutes_period == user.minutes_period:
+        user.minutes_used = max(0, user.minutes_used - meeting.minutes_charged_month)
+    user.bonus_minutes += meeting.minutes_charged_bonus
+    meeting.minutes_refunded = True
 
 
 # ---------------------------------------------------------------- платежи
@@ -87,6 +107,12 @@ def create_payment(db: Session, user: User, product_id: str) -> Payment:
     if product is None:
         raise not_found("Такого тарифа нет")
     settings = get_settings()
+    if settings.billing_provider == "off":
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "payments_unavailable",
+            "Оплата скоро появится. Пока доступны бесплатные минуты каждый месяц",
+        )
     payment = Payment(
         user_id=user.id,
         product_id=product.id,
