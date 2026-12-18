@@ -147,6 +147,7 @@ def test_payments_off_shows_prices_but_refuses_payment(client, auth_headers, mon
     assert r.status_code == 200
     assert r.json()["provider"] == "off"
     assert r.json()["items"]
-    r = client.post("/v1/billing/payments", json={"productId": r.json()["items"][0]["id"]}, headers=auth_headers)
+    product_id = r.json()["items"][0]["id"]
+    r = client.post("/v1/billing/payments", json={"productId": product_id}, headers=auth_headers)
     assert r.status_code == 503
     assert r.json()["code"] == "payments_unavailable"
