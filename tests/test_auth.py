@@ -15,18 +15,42 @@ def test_register_returns_user_and_tokens(client: TestClient) -> None:
 def test_register_requires_consent(client: TestClient) -> None:
     r = client.post(
         "/v1/auth/register",
-        json={"name": "Анна", "email": "a@example.ru", "password": "password123", "consentGiven": False},
+        json={
+            "name": "Анна",
+            "email": "a@example.ru",
+            "password": "password123",
+            "consentGiven": False,
+            "termsAccepted": False,
+        },
     )
     assert r.status_code == 422
     assert r.json()["code"] == "validation_error"
-    assert r.json()["details"][0]["field"] == "consentGiven"
+    assert [d["field"] for d in r.json()["details"]] == ["consentGiven", "termsAccepted"]
+    # одной галочки мало
+    r = client.post(
+        "/v1/auth/register",
+        json={
+            "name": "Анна",
+            "email": "a@example.ru",
+            "password": "password123",
+            "consentGiven": True,
+            "termsAccepted": False,
+        },
+    )
+    assert [d["field"] for d in r.json()["details"]] == ["termsAccepted"]
 
 
 def test_register_duplicate_email(client: TestClient) -> None:
     register(client)
     r = client.post(
         "/v1/auth/register",
-        json={"name": "Анна", "email": "ANNA@example.ru", "password": "password123", "consentGiven": True},
+        json={
+            "name": "Анна",
+            "email": "ANNA@example.ru",
+            "password": "password123",
+            "consentGiven": True,
+            "termsAccepted": True,
+        },
     )
     assert r.status_code == 409
     assert r.json()["code"] == "email_taken"
@@ -38,7 +62,7 @@ def test_validation_error_format(client: TestClient) -> None:
     body = r.json()
     assert body["code"] == "validation_error"
     fields = {d["field"] for d in body["details"]}
-    assert {"name", "email", "password", "consentGiven"} <= fields
+    assert {"name", "email", "password", "consentGiven", "termsAccepted"} <= fields
 
 
 def test_login_and_me(client: TestClient) -> None:
@@ -90,3 +114,12 @@ def test_delete_account(client: TestClient, auth_headers: dict[str, str]) -> Non
     assert client.get("/v1/users/me", headers=auth_headers).status_code == 401
     r2 = client.post("/v1/auth/login", json={"email": "anna@example.ru", "password": "password123"})
     assert r2.status_code == 401
+
+
+def test_consent_time_is_recorded(client: TestClient) -> None:
+    from app.core.db import SessionLocal
+    from app.models import User
+
+    register(client)
+    with SessionLocal() as db:
+        assert db.query(User).filter_by(email="anna@example.ru").one().consented_at is not None

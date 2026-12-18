@@ -8,7 +8,9 @@ class RegisterRequest(ApiModel):
     name: str = Field(min_length=1, max_length=100)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    # Две отдельные галочки: согласие на обработку данных (152-ФЗ) и пользовательское соглашение.
     consent_given: bool
+    terms_accepted: bool
 
 
 class LoginRequest(ApiModel):
@@ -59,5 +61,4 @@ class OAuthExchangeRequest(ApiModel):
 
 class AuthProviders(ApiModel):
     email: bool = True
-    vk: bool
     yandex: bool

@@ -8,7 +8,7 @@ FastAPI + SQLAlchemy + Alembic. Реализует контракт `../openapi.
 
 ## Быстрый запуск без инфраструктуры
 
-Нужен только Python 3.12 и [uv](https://docs.astral.sh/uv/). База — SQLite, обработка — в фоновом потоке.
+Нужен только Python 3.12 и [uv](https://docs.astral.sh/uv/). База - SQLite, обработка - в фоновом потоке.
 
 ```bash
 cd backend
@@ -18,7 +18,7 @@ uv run uvicorn app.main:app --reload
 ```
 
 Документация: http://localhost:8000/docs. Из эмулятора Android сервер виден как `http://10.0.2.2:8000`,
-с телефона — по IP компьютера в той же Wi-Fi-сети (`--host 0.0.0.0`).
+с телефона - по IP компьютера в той же Wi-Fi-сети (`--host 0.0.0.0`).
 
 ## Полный запуск через Docker
 

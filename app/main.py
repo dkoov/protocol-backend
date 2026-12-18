@@ -2,6 +2,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 
+from app import legal
+from app.admin import setup_admin
 from app.api import auth, billing, documents, meetings, tasks, transcript, users
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
@@ -36,6 +38,8 @@ v1.include_router(tasks.router)
 v1.include_router(documents.router)
 v1.include_router(billing.router)
 app.include_router(v1)
+app.include_router(legal.router)
+setup_admin(app)
 
 
 @app.get("/health", tags=["service"])
