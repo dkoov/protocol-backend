@@ -15,7 +15,6 @@
 import json
 import logging
 import tempfile
-from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,9 +23,12 @@ from app.core.config import Settings
 from app.models import MeetingStatus
 from app.services.ai.audio import split_audio
 from app.services.ai.openrouter import OpenRouterClient
+from app.services.ai.transcript_parser import RawSegment, segments_from_response
 from app.services.ai.types import (
     AiError,
+    Document,
     ProcessingResult,
+    Progress,
     ResultSegment,
     ResultSpeaker,
     ResultTask,
@@ -36,10 +38,6 @@ from app.services.ai.types import (
 from app.services.documents import documents_for_prompt, key_terms
 
 log = logging.getLogger(__name__)
-
-Document = tuple[str, str]  # (имя файла, текст)
-
-Progress = Callable[[MeetingStatus, float], None]
 
 # Соседние реплики одного спикера склеиваем, если пауза меньше этого и текст не слишком длинный.
 MERGE_GAP_MS = 1_500
@@ -71,18 +69,6 @@ def run_pipeline(
     summary = summarize(speakers, segments, meeting_date, documents, settings, client)
     progress(MeetingStatus.SUMMARIZING, 1.0)
     return ProcessingResult(speakers, segments, summary)
-
-
-# ---------------------------------------------------------------- 1. расшифровка
-
-
-class RawSegment:
-    """Реплика до сведения спикеров: `label` вида `"<кусок>:<спикер>"`."""
-
-    __slots__ = ("label", "start_ms", "end_ms", "text")
-
-    def __init__(self, label: str, start_ms: int, end_ms: int, text: str):
-        self.label, self.start_ms, self.end_ms, self.text = label, start_ms, end_ms, text
 
 
 def transcribe_chunks(
@@ -122,95 +108,6 @@ def transcribe_chunks(
     return result
 
 
-def segments_from_response(
-    response: dict[str, Any], *, chunk_index: int, offset_sec: float
-) -> list[RawSegment]:
-    """Достаёт реплики из ответа `verbose_json`.
-
-    Модели отдают спикеров по-разному: одни — у сегментов, другие (например ElevenLabs) — только у слов,
-    а сегмент у них один на весь кусок. Поэтому, если у слов есть спикеры, реплики собираются из слов
-    по сменам голоса; иначе берутся сегменты как есть.
-    """
-    words = [w for w in (response.get("words") or []) if w.get("type") in (None, "word") and w.get("word")]
-    if any(w.get("speaker") is not None for w in words):
-        return _segments_from_words(words, chunk_index, offset_sec)
-
-    out: list[RawSegment] = []
-    for seg in response.get("segments") or []:
-        text = str(seg.get("text") or "").strip()
-        if not text:
-            continue
-        start, end = float(seg.get("start") or 0), float(seg.get("end") or 0)
-        speaker = seg.get("speaker")
-        out.append(
-            RawSegment(
-                label=f"{chunk_index}:{speaker if speaker is not None else 0}",
-                start_ms=int((offset_sec + start) * 1000),
-                end_ms=int((offset_sec + max(end, start)) * 1000),
-                text=text,
-            )
-        )
-    if not out and str(response.get("text") or "").strip():
-        # Модель вернула только сплошной текст — одна реплика на весь кусок.
-        duration = float(response.get("duration") or 0)
-        out.append(
-            RawSegment(
-                label=f"{chunk_index}:0",
-                start_ms=int(offset_sec * 1000),
-                end_ms=int((offset_sec + duration) * 1000),
-                text=str(response["text"]).strip(),
-            )
-        )
-    return out
-
-
-# Реплика из слов обрывается на смене голоса, на паузе дольше этой
-# и на конце предложения, если реплика уже длинная.
-WORD_PAUSE_SEC = 1.5
-WORD_SOFT_LIMIT = 40
-
-
-def _segments_from_words(
-    words: list[dict[str, Any]], chunk_index: int, offset_sec: float
-) -> list[RawSegment]:
-    out: list[RawSegment] = []
-    cur: list[dict[str, Any]] = []
-    cur_speaker: Any = None
-
-    def flush() -> None:
-        if not cur:
-            return
-        text = " ".join(str(w["word"]).strip() for w in cur).strip()
-        if text:
-            out.append(
-                RawSegment(
-                    label=f"{chunk_index}:{cur_speaker if cur_speaker is not None else 0}",
-                    start_ms=int((offset_sec + float(cur[0].get("start") or 0)) * 1000),
-                    end_ms=int((offset_sec + float(cur[-1].get("end") or cur[-1].get("start") or 0)) * 1000),
-                    text=text,
-                )
-            )
-        cur.clear()
-
-    for w in words:
-        speaker = w.get("speaker", cur_speaker)
-        if cur:
-            pause = float(w.get("start") or 0) - float(cur[-1].get("end") or 0)
-            sentence_end = str(cur[-1]["word"]).rstrip().endswith((".", "!", "?", "…"))
-            if (
-                speaker != cur_speaker
-                or pause > WORD_PAUSE_SEC
-                or (sentence_end and len(cur) >= WORD_SOFT_LIMIT)
-            ):
-                flush()
-        cur_speaker = speaker
-        cur.append(w)
-    flush()
-    return out
-
-
-# ---------------------------------------------------------------- 2. спикеры
-
 UNIFY_SYSTEM = """Ты помогаешь разобрать расшифровку рабочей встречи на русском языке.
 Запись разрезана на куски, в каждом куске говорящие помечены метками вида "кусок:номер", например "0:1".
 Метки разных кусков могут относиться к одному и тому же человеку.
@@ -225,7 +122,7 @@ UNIFY_SYSTEM = """Ты помогаешь разобрать расшифров�
 def unify_speakers(
     raw: list[RawSegment], settings: Settings, client: OpenRouterClient
 ) -> tuple[list[ResultSpeaker], list[ResultSegment]]:
-    labels = _ordered_unique(s.label for s in raw)
+    labels = list(dict.fromkeys(s.label for s in raw))
     groups: list[tuple[list[str], str | None]]
     single_chunk = len({lbl.split(":")[0] for lbl in labels}) == 1
     try:
@@ -242,7 +139,7 @@ def unify_speakers(
 
     # Нумеруем участников по первому появлению в разговоре.
     label_to_group = {lbl: gi for gi, (lbls, _) in enumerate(groups) for lbl in lbls}
-    order = _ordered_unique(label_to_group[s.label] for s in raw)
+    order = list(dict.fromkeys(label_to_group[s.label] for s in raw))
     group_to_id = {gi: f"spk_{n}" for n, gi in enumerate(order)}
     speakers = [
         ResultSpeaker(id=group_to_id[gi], name=(groups[gi][1] or f"Спикер {n + 1}"))
@@ -290,8 +187,6 @@ def merge_adjacent(segments: list[ResultSegment]) -> list[ResultSegment]:
             merged.append(seg)
     return merged
 
-
-# ---------------------------------------------------------------- 3. итоги
 
 SUMMARY_SYSTEM = """Ты составляешь протокол рабочей встречи по расшифровке на русском языке.
 Ответь только JSON-объектом такого вида:
@@ -365,20 +260,8 @@ def _parse_due(value: Any, meeting_date: date) -> date | None:
     return due
 
 
-# ---------------------------------------------------------------- вспомогательное
-
-
 def _transcript_with_labels(raw: list[RawSegment]) -> str:
     return "\n".join(f"[{s.label}] {s.text}" for s in sorted(raw, key=lambda s: s.start_ms))
-
-
-def _ordered_unique(items) -> list:  # noqa: ANN001
-    seen, out = set(), []
-    for x in items:
-        if x not in seen:
-            seen.add(x)
-            out.append(x)
-    return out
 
 
 _WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")

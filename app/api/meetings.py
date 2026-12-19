@@ -48,7 +48,11 @@ def to_meeting_out(m) -> MeetingOut:  # noqa: ANN001
 
 def to_status(m) -> MeetingStatusResponse:  # noqa: ANN001
     return MeetingStatusResponse(
-        meeting_id=m.id, status=m.status, progress=m.progress, error=m.error, updated_at=m.updated_at,
+        meeting_id=m.id,
+        status=m.status,
+        progress=m.progress,
+        error=m.error,
+        updated_at=m.updated_at,
         minutes_refunded=m.minutes_refunded,
     )
 
