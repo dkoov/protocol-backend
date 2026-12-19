@@ -79,3 +79,9 @@ class MeetingStatusResponse(ApiModel):
     error: str | None
     updated_at: datetime
     minutes_refunded: bool = False
+
+
+class CancelMeetingResponse(ApiModel):
+    """Обработка остановлена, встреча удалена. `minutesCharged` — сколько минут списано за распознанное."""
+
+    minutes_charged: int

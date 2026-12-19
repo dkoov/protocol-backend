@@ -114,6 +114,31 @@ def delete_meeting(db: Session, meeting: Meeting) -> None:
     db.commit()
 
 
+def recognized_seconds(meeting: Meeting) -> int:
+    """Сколько секунд записи ИИ уже распознал.
+
+    Запись распознаётся кусками, прогресс этапа — доля готовых кусков.
+    """
+    if meeting.status == MeetingStatus.TRANSCRIBING:
+        return int(meeting.duration_sec * max(0.0, min(1.0, meeting.progress)))
+    if meeting.status in (MeetingStatus.DIARIZING, MeetingStatus.SUMMARIZING):
+        return meeting.duration_sec
+    return 0
+
+
+def cancel_processing(db: Session, meeting: Meeting) -> int:
+    """Останавливает обработку и удаляет встречу. Минуты списываются только за уже распознанное.
+
+    Фоновая обработка заметит удаление на следующем шаге и сама остановится.
+    Возвращает, сколько минут списано.
+    """
+    if not MeetingStatus(meeting.status).is_processing or meeting.summary_overview is not None:
+        raise ApiError(status.HTTP_409_CONFLICT, "not_processing", "Обработка уже закончилась")
+    charged = billing.settle_cancelled(meeting.user, meeting, recognized_seconds(meeting))
+    delete_meeting(db, meeting)
+    return charged
+
+
 def attach_audio(
     db: Session, meeting: Meeting, *, content_type: str | None, stream: BinaryIO, filename: str | None = None
 ) -> Meeting:

@@ -69,7 +69,7 @@ def charge_minutes(user: User, duration_sec: int) -> tuple[int, int]:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "minutes_limit_exceeded",
-            "Бесплатные минуты на этот месяц закончились. Новые появятся 1-го числа"
+            "Бесплатные минуты на этот месяц закончились. Лимит обновится 1-го числа следующего месяца"
             if get_settings().billing_provider == "off"
             else "Минуты закончились. Купите пакет в Профиль → Минуты и тарифы",
         )
@@ -90,6 +90,28 @@ def refund_minutes(user: User, meeting) -> None:  # noqa: ANN001 — Meeting, б
         user.minutes_used = max(0, user.minutes_used - meeting.minutes_charged_month)
     user.bonus_minutes += meeting.minutes_charged_bonus
     meeting.minutes_refunded = True
+
+
+def settle_cancelled(user: User, meeting, recognized_sec: int) -> int:  # noqa: ANN001
+    """Обработку остановили: оставляем списанными минуты за уже распознанную речь, остальные возвращаем.
+
+    Распознанное округляется вверх до минуты. Сначала возвращаются купленные минуты, потом месячные
+    (месячные — только если месяц тот же). Возвращает, сколько минут в итоге списано.
+    """
+    charged = meeting.minutes_charged_month + meeting.minutes_charged_bonus
+    if meeting.minutes_refunded:
+        return 0
+    keep = min(charged, math.ceil(max(0, recognized_sec) / 60))
+    back = charged - keep
+    back_bonus = min(back, meeting.minutes_charged_bonus)
+    back_month = back - back_bonus
+    user.roll_minutes_period()
+    if back_month and meeting.minutes_period == user.minutes_period:
+        user.minutes_used = max(0, user.minutes_used - back_month)
+    user.bonus_minutes += back_bonus
+    meeting.minutes_charged_month -= back_month
+    meeting.minutes_charged_bonus -= back_bonus
+    return keep
 
 
 # ---------------------------------------------------------------- платежи

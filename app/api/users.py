@@ -56,7 +56,8 @@ def change_email(body: ChangeEmailRequest, user: CurrentUser, db: DbSession) -> 
     user.pending_email = email
     code = codes.issue_email_code(db, user.id, "change_email")
     db.commit()
-    auth_service._send(email, code, "change_email")  # ошибки отправки — понятными 422/503, как при регистрации
+    # Ошибки отправки — понятными 422/503, как при регистрации.
+    auth_service._send(email, code, "change_email")
     return ChangeEmailResponse(user=user, verification_required=True)
 
 

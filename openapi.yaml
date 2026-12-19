@@ -699,6 +699,41 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /meetings/{meetingId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/MeetingId'
+    post:
+      tags: [meetings]
+      operationId: cancelProcessing
+      summary: Остановить обработку
+      description: |
+        Останавливает обработку записи и удаляет встречу. Списываются минуты только за речь,
+        которую ИИ уже распознал (запись распознаётся кусками по 5 минут, округление вверх до минуты);
+        остальные минуты возвращаются. Для встреч в статусе `ready` и `failed` — 409, их удаляют через DELETE.
+      responses:
+        '200':
+          description: Обработка остановлена, встреча удалена
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [minutesCharged]
+                properties:
+                  minutesCharged:
+                    type: integer
+                    description: Сколько минут списано за уже распознанную речь
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Обработка уже закончилась
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { code: not_processing, message: Обработка уже закончилась }
+
   # ---------------------------------------------------------------- transcript
   /meetings/{meetingId}/transcript:
     parameters:

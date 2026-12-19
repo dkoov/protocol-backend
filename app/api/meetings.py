@@ -9,6 +9,7 @@ from app.api.deps import CurrentUser, DbSession
 from app.core.errors import ApiError
 from app.models import Task
 from app.schemas.meeting import (
+    CancelMeetingResponse,
     CreateMeetingRequest,
     MeetingOut,
     MeetingPage,
@@ -111,6 +112,13 @@ def upload_audio(
     )
     enqueue_processing(meeting.id)
     return to_status(meeting)
+
+
+@router.post("/{meeting_id}/cancel", response_model=CancelMeetingResponse)
+def cancel_processing(meeting_id: uuid.UUID, user: CurrentUser, db: DbSession) -> CancelMeetingResponse:
+    """Остановить обработку: встреча удаляется, списываются минуты только за уже распознанную речь."""
+    charged = svc.cancel_processing(db, svc.get_meeting(db, user, meeting_id))
+    return CancelMeetingResponse(minutes_charged=charged)
 
 
 @router.get("/{meeting_id}/status", response_model=MeetingStatusResponse)

@@ -19,10 +19,13 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.models import Meeting, MeetingStatus, Segment, Speaker, Task, TaskSource
 from app.models.common import utcnow
+from app.services import billing
 from app.services.ai.types import (
     AiError,
     ProcessingResult,
@@ -32,7 +35,6 @@ from app.services.ai.types import (
     ResultTopic,
     Summary,
 )
-from app.services import billing
 from app.services.storage import delete_file
 
 log = logging.getLogger(__name__)
@@ -92,6 +94,10 @@ DEMO_TASKS = (
 )
 
 
+class ProcessingCancelled(Exception):
+    """Обработку остановили: встречи больше нет."""
+
+
 def process_meeting(meeting_id: str, mode: str = "full") -> None:
     """Точка входа для очереди. Принимает строки, чтобы задача сериализовалась в rq."""
     mid = uuid.UUID(meeting_id)
@@ -108,6 +114,9 @@ def process_meeting(meeting_id: str, mode: str = "full") -> None:
             return
 
         def progress(status: MeetingStatus, value: float) -> None:
+            # Встречу удалили (пользователь нажал «Остановить») — дальше не распознаём, минуты не тратим.
+            if db.scalar(select(Meeting.id).where(Meeting.id == mid)) is None:
+                raise ProcessingCancelled
             _set_status(db, meeting, status, value)
 
         documents = [(d.filename, d.text) for d in meeting.documents]
@@ -127,10 +136,13 @@ def process_meeting(meeting_id: str, mode: str = "full") -> None:
         _set_status(db, meeting, MeetingStatus.READY, 1.0)
         log.info("meeting %s: задача %s завершена", mid, mode)
     except Exception as e:  # noqa: BLE001 — любую ошибку пайплайна фиксируем в статусе
-        log.exception("meeting %s: обработка упала", mid)
         db.rollback()
         meeting = db.get(Meeting, mid)
-        if meeting is not None:
+        if meeting is None:
+            # Пользователь остановил обработку — встречу удалили, пока мы работали.
+            log.info("meeting %s: обработка остановлена пользователем", mid)
+        else:
+            log.exception("meeting %s: обработка упала", mid)
             message = str(e) if isinstance(e, AiError) else "Внутренняя ошибка обработки"
             if mode == "resummarize" and meeting.summary_overview is not None:
                 # Старые итоги на месте — встреча остаётся рабочей, просто пересчёт не удался.

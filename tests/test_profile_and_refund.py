@@ -21,7 +21,9 @@ def test_change_name(client: TestClient, auth_headers: dict) -> None:
     assert client.patch("/v1/users/me", headers=auth_headers, json={"name": ""}).status_code == 422
 
 
-def test_change_email_without_verification(client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_change_email_without_verification(
+    client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(get_settings(), "email_verification", False)
     r = client.post("/v1/users/me/email", headers=auth_headers, json={"email": "Anna.New@example.ru"})
     assert r.status_code == 200
@@ -29,7 +31,9 @@ def test_change_email_without_verification(client: TestClient, auth_headers: dic
     assert r.json()["user"]["email"] == "anna.new@example.ru"
 
 
-def test_change_email_with_code(client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_change_email_with_code(
+    client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(get_settings(), "email_verification", True)
     r = client.post("/v1/users/me/email", headers=auth_headers, json={"email": "anna2@example.ru"})
     assert r.status_code == 200 and r.json()["verificationRequired"] is True
