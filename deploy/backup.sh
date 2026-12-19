@@ -1,9 +1,9 @@
 #!/bin/sh
 # Ночной бэкап базы «Протокола». Копия делается штатным backup API SQLite — безопасно
-# для работающего сервера. Хранятся последние 7 копий. Запускается из cron пользователя mark.
+# для работающего сервера. Хранятся последние 7 копий. Запускается из cron пользователя сервиса.
 set -eu
-DB=/home/mark/protokol/data/protokol.db
-DIR=/home/mark/protokol/backups
+DB="$HOME/protokol/data/protokol.db"
+DIR="$HOME/protokol/backups"
 mkdir -p "$DIR"
 OUT="$DIR/protokol-$(date +%Y%m%d-%H%M).db"
 nice -n 19 python3 - "$DB" "$OUT" <<'PY'
