@@ -1,176 +1,74 @@
-# Сервер «Протокол» на VPS
+# Развёртывание «Протокола» на VPS
 
-Боевой адрес API: **https://dkoov.ru/protokol/v1/**, документация: https://dkoov.ru/protokol/docs.
+[Локальный запуск](../README.md) · [Сервис systemd](protokol-api.service) · [Прокси nginx](nginx-protokol.conf) · [Резервная копия SQLite](backup.sh)
 
-## Как это устроено
+В этой схеме nginx принимает HTTPS на пути `/protokol/` и передаёт запросы Uvicorn на `127.0.0.1:8000`. Приложение использует SQLite и фоновый поток. Для Android адрес API имеет вид `https://<домен>/protokol/v1/`.
 
-VPS (1 ядро, 2 ГБ, Нидерланды) уже держит личный VPN и сайт dkoov.ru. Порт 443 занят VPN (Xray Reality):
-всё, что не является VPN-подключением, он прозрачно отдаёт nginx на `127.0.0.1:8443`, где живёт сайт.
-Сервер приложения встроен туда же: nginx по пути `/protokol/` проксирует на uvicorn `127.0.0.1:8000`.
-**Настройки VPN (Xray, 3x-ui) не меняются**, добавлен только один `location` в конфиг сайта.
+## Каталоги и первая установка
 
-Тяжёлая работа (расшифровка, спикеры, итоги) идёт в облаке OpenRouter, сервер только режет файл
-ffmpeg и пересылает его. Поэтому 1 ядра и 2 ГБ хватает.
+Локальные пути отсчитываются от корня `protocol-backend`. На сервере примеры используют `~/protokol/backend` для кода, `~/protokol/data` для базы и файлов, `~/protokol/backups` для копий. В шаблонах systemd и резервного копирования замени имя пользователя и абсолютные пути на свои.
 
-VPN всегда в приоритете: сервис ограничен 900 МБ памяти и 70% ядра, процессор и диск ему достаются
-с пониженным приоритетом (`deploy/protokol-api.service`). Аудио после успешной обработки удаляется,
-на сервере остаётся только текст - килобайты на встречу (`KEEP_AUDIO=false`). База - SQLite, очередь - фоновый поток:
-для курсового проекта этого достаточно и не нужен Docker.
-
-## Первая установка
-
-Пакеты и uv:
+1. Подготовь Linux-сервер с Python 3.12, uv, nginx, systemd и FFmpeg. Создай каталоги от имени пользователя сервиса.
+2. Передавай только отслеживаемые файлы выбранной версии. В примере `protokol-vps` — настроенное у тебя имя SSH-хоста. Перед обновлением действующего сервера сначала прочитай раздел про резервные копии.
+3. Для первой установки выполни следующие команды на компьютере из корня серверного репозитория.
 
 ```bash
-sudo env NEEDRESTART_SUSPEND=1 apt-get install -y --no-install-recommends ffmpeg && curl -LsSf https://astral.sh/uv/install.sh | sh
+ssh protokol-vps 'mkdir -p ~/protokol/backend ~/protokol/data ~/protokol/backups'
+git archive HEAD | ssh protokol-vps 'tar -x -C ~/protokol/backend'
 ```
 
-Код (с ноутбука, из корня репозитория):
+На VPS перейди в `~/protokol/backend`, выполни `uv sync --no-dev --frozen --python 3.12` и создай закрытый для других пользователей файл `.env`. В примере замени `<user>` в обоих путях и задай собственный случайный секрет JWT. Перед открытием регистрации настрой отправку почты.
 
-```bash
-rsync -a --delete --exclude .venv --exclude storage --exclude '*.db' --exclude .env backend/ pale:~/protokol/backend/
-```
-
-Настройки на сервере, `~/protokol/backend/.env`:
-
-```
-DATABASE_URL=sqlite:////home/mark/protokol/data/protokol.db
-STORAGE_DIR=/home/mark/protokol/data/storage
+```dotenv
+DATABASE_URL=sqlite:////home/<user>/protokol/data/protokol.db
+STORAGE_DIR=/home/<user>/protokol/data/storage
+PUBLIC_BASE_URL=https://<домен>/protokol
 QUEUE_BACKEND=inline
-JWT_SECRET=<python3 -c "import secrets; print(secrets.token_hex(32))">
-AI_PROVIDER=openrouter
-OPENROUTER_API_KEY=<ключ>
-```
-
-Сервис и nginx:
-
-```bash
-cd ~/protokol/backend && ~/.local/bin/uv sync --no-dev --frozen --python 3.12 && mkdir -p ~/protokol/data
-```
-
-```bash
-sudo cp deploy/protokol-api.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now protokol-api
-```
-
-Вставить `deploy/nginx-protokol.conf` в блок `listen 127.0.0.1:8443 ssl` файла `/etc/nginx/sites-enabled/dkoov.ru`, затем:
-
-```bash
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-Проверка:
-
-```bash
-curl https://dkoov.ru/protokol/health
-```
-
-## Бэкап
-
-Каждую ночь в 03:30 `deploy/backup.sh` копирует базу в `~/protokol/backups/` (сжато, последние 7 дней).
-Установка (один раз):
-
-```bash
-(crontab -l 2>/dev/null; echo "30 3 * * * /home/mark/protokol/backend/deploy/backup.sh") | crontab -
-```
-
-Восстановление: остановить сервис, распаковать нужную копию поверх `~/protokol/data/protokol.db`, запустить.
-
-```bash
-sudo systemctl stop protokol-api && gunzip -c ~/protokol/backups/<копия>.db.gz > ~/protokol/data/protokol.db && sudo systemctl start protokol-api
-```
-
-## Вход: почта с кодом и Яндекс ID
-
-Всё включается строками в `~/protokol/backend/.env` на сервере, после правки - `sudo systemctl restart protokol-api`.
-Ключи и пароли в чат и в git не отправлять.
-
-**Почта для кодов.** Aeza закрывает исходящую почту на стандартных портах 25, 465 и 587 (проверено
-27.11.2026), поэтому Яндекс и Gmail с этого сервера не отправят. Mail.ru принимает на запасном порту 2525
-с шифрованием STARTTLS - он открыт. Завести ящик на mail.ru, в настройках «Безопасность» → «Пароли
-для внешних приложений» создать пароль (обычный не подойдёт), затем:
-
-```
-SMTP_HOST=smtp.mail.ru
-SMTP_PORT=2525
-SMTP_USER=protokol.app@mail.ru
-SMTP_PASSWORD=<пароль для внешних приложений>
-SMTP_FROM=Протокол <protokol.app@mail.ru>
+JWT_SECRET=<секрет сервера>
+AI_PROVIDER=fake
+BILLING_PROVIDER=off
 EMAIL_VERIFICATION=true
 ```
 
-**Яндекс ID.** На oauth.yandex.ru: «Создать приложение» → «Для авторизации
-пользователей». Название «Протокол», иконка, почта для связи. Платформа «Веб-сервисы»,
-Redirect URI: `https://dkoov.ru/protokol/v1/auth/oauth/yandex/callback`. Доступы: «Адрес электронной почты»
-и «Логин, имя и фамилия, пол». После создания в карточке приложения - ClientID и Client secret:
+В `PUBLIC_BASE_URL` укажи внешний адрес без `/v1` и завершающего слеша. Сервер использует его для входа через Яндекс и возврата со страницы оплаты.
 
-```
-YANDEX_CLIENT_ID=<ClientID>
-YANDEX_CLIENT_SECRET=<Client secret>
-```
+Для обработки реального звука задай `AI_PROVIDER=openrouter` и `OPENROUTER_API_KEY`. Проверь доступность ffmpeg и ffprobe пользователю сервиса. Настройку хранения исходного аудио определяет `KEEP_AUDIO`.
 
+## Запуск и проверка
 
-Проверка: `curl https://dkoov.ru/protokol/v1/auth/providers` - включённые способы будут `true`,
-и в приложении появятся кнопки.
-
-## Оплата: пакеты минут
-
-Бесплатно - 15 минут в месяц. Сверх этого продаются пакеты (`PRODUCTS` в `app/services/billing.py`):
-60 минут за 139 ₽ и 300 минут за 349 ₽. Купленные минуты не сгорают и тратятся после бесплатных.
-
-**Учебная оплата** (`BILLING_PROVIDER=test`, по умолчанию): вместо карты страница с кнопками
-«Оплатить» и «Отменить». Деньги не списываются - подходит для защиты курсовой. Но минуты так может
-получить любой пользователь, поэтому перед публикацией в RuStore переключитесь на ЮKassa.
-
-**ЮKassa, тестовый магазин** (деньги тоже не списываются, но страница оплаты настоящая):
-
-1. Зарегистрируйтесь на yookassa.ru и в личном кабинете создайте **тестовый магазин**.
-2. «Интеграция» → «Ключи API» → выпустите секретный ключ (начинается с `test_`). Там же - `shopId`.
-3. «Интеграция» → «HTTP-уведомления»: адрес `https://dkoov.ru/protokol/v1/billing/yookassa/notifications`,
-   события `payment.succeeded` и `payment.canceled`. Без уведомлений тоже работает - сервер спрашивает
-   статус сам, когда браузер возвращается со страницы оплаты, - но с ними надёжнее.
-4. На сервере (`LANG=C.UTF-8 nano ~/protokol/backend/.env`):
-
-```
-BILLING_PROVIDER=yookassa
-YOOKASSA_SHOP_ID=<shopId>
-YOOKASSA_SECRET_KEY=<секретный ключ>
-```
-
-5. `sudo systemctl restart protokol-api`. Платите тестовыми картами из документации ЮKassa
-   («Тестирование» → «Тестовые банковские карты»).
-
-Боевой магазин - тот же путь с боевыми ключами; для него ЮKassa попросит самозанятость или ИП
-и чеки по 54-ФЗ.
-
-## Админка
-
-Адрес: `https://dkoov.ru/protokol/admin/`. Главная - статистика (пользователи, встречи, часы записей,
-оплаты), дальше таблицы «Пользователи», «Встречи», «Платежи». У пользователя можно поменять имя,
-почту, бесплатные минуты, купленные минуты и права админа; удалить - нельзя (это делает сам
-человек кнопкой «Удалить аккаунт»). Текст встреч, итоги и документы админ не видит.
-
-Войти может аккаунт с паролем, которому выданы права:
+В каталоге кода на VPS проверь `User`, `WorkingDirectory`, `EnvironmentFile` и пути запуска в копии файла сервиса. Команда `ExecStartPre` применит миграции перед стартом API.
 
 ```bash
-ssh pale 'cd ~/protokol/backend && .venv/bin/python -m app.admin.make_admin почта@пример.ru'
+sudo cp deploy/protokol-api.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now protokol-api
+curl -fsS http://127.0.0.1:8000/health
 ```
 
-Забрать права - то же с `--remove`. Логин в админке - почта, пароль - от приложения.
+Подключи блок из `deploy/nginx-protokol.conf` внутри HTTPS-конфигурации своего сайта. Проверь конфигурацию командой `sudo nginx -t` и после успешной проверки выполни `sudo systemctl reload nginx`. Открой `/protokol/health` на своём домене и проверь ответ `{"status":"ok"}`. Журнал сервиса доступен через `journalctl -u protokol-api -n 100 --no-pager`.
 
-## Обновление
+## Почта, вход и оплата
 
-```bash
-rsync -a --delete --exclude .venv --exclude storage --exclude '*.db' --exclude .env backend/ pale:~/protokol/backend/ && ssh pale 'cd ~/protokol/backend && ~/.local/bin/uv sync --no-dev --frozen --python 3.12 && sudo systemctl restart protokol-api'
-```
+- Для кодов подтверждения настрой `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` и `SMTP_FROM`. Без SMTP код попадает в журнал разработки. Проверь регистрацию тестового пользователя и получение письма.
+- Для Яндекс ID укажи `YANDEX_CLIENT_ID` и `YANDEX_CLIENT_SECRET`. Зарегистрируй адрес возврата `https://<домен>/protokol/v1/auth/oauth/yandex/callback`. Доступные способы входа показывает `/protokol/v1/auth/providers`.
+- По умолчанию доступно 20 минут в месяц, покупка пакетов отключена. Режим `BILLING_PROVIDER=test` позволяет начислять минуты без оплаты и подходит только для закрытого тестирования.
+- Для интеграции с ЮKassa предусмотрены `BILLING_PROVIDER=yookassa`, `YOOKASSA_SHOP_ID` и `YOOKASSA_SECRET_KEY`. Адрес уведомлений — `https://<домен>/protokol/v1/billing/yookassa/notifications`. На тестовом магазине проверь события `payment.succeeded` и `payment.canceled`.
 
-## Приложение под этот сервер
+После изменения окружения перезапусти сервис. Значения секретов храни только на сервере.
 
-```bash
-./gradlew assembleDebug -PapiBaseUrl=https://dkoov.ru/protokol/v1/
-```
+## Доступ к админке
 
-## Логи
+Панель находится по пути `/protokol/admin/`. Для входа нужен пользователь с паролем и правами администратора. Из каталога кода на VPS выполни `.venv/bin/python -m app.admin.make_admin admin@example.org`, заменив адрес на подтверждённый адрес администратора. Для отзыва прав добавь `--remove`.
 
-```bash
-ssh pale 'journalctl -u protokol-api -n 100 --no-pager'
-```
+В карточке пользователя можно изменить имя, почту, лимит, бонусные минуты и роль. Карточка встречи показывает статус, длительность и технические сведения. Расшифровка, итоги и содержимое документов в неё не включены.
+
+## Резервные копии и обновление
+
+1. Сверь значения `DB` и `DIR` в отдельной настроенной копии `backup.sh`. Запусти её и проверь архив. Скрипт хранит семь последних копий SQLite. Отдельно сохрани каталог загруженных файлов и защищённую копию настроек.
+2. Для ежедневного запуска в 03:30 добавь в crontab пользователя сервиса строку `30 3 * * * /bin/sh "$HOME/protokol/backend/deploy/backup.sh"`, если именно там лежит настроенная копия.
+3. Перед обновлением сохрани предыдущую версию кода. Разверни архив выбранного коммита в чистый каталог, перенеси настройки и проверь пути сервиса. Повтори установку зависимостей. При замене файла сервиса выполни `sudo systemctl daemon-reload`.
+4. Выполни `sudo systemctl restart protokol-api`. Проверь журнал миграций, доступность API и обработку тестовой записи. При восстановлении останови сервис, распакуй копию базы в отдельный файл, проверь её и согласованность с версией кода до замены рабочей базы.
+
+## Подключение Android
+
+В корне [Android-репозитория](https://github.com/dkoov/protocol) собери приложение с адресом своего сервера, например `./gradlew :app:assembleDebug -PapiBaseUrl=https://example.org/protokol/v1/`.

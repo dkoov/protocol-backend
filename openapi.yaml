@@ -5,7 +5,7 @@ info:
   version: 0.1.0
   summary: Сервер приложения «Протокол» — запись совещаний, расшифровка, итоги и задачи.
   description: |
-    Контракт между Android-клиентом (`app/`) и бэкендом (`backend/`, FastAPI).
+    Контракт между Android-приложением protocol и сервером protocol-backend на FastAPI.
 
     ## Сценарий
     1. Пользователь регистрируется или входит, получает пару токенов.
@@ -22,17 +22,17 @@ info:
     - Все даты и время — ISO 8601 в UTC (`2026-11-17T10:00:00Z`). Даты без времени — `YYYY-MM-DD`.
     - Длительности — целые секунды (`durationSec`), позиции в аудио — миллисекунды (`startMs`).
     - Идентификаторы — UUID v4 в виде строки.
-    - Авторизация — `Authorization: Bearer <accessToken>` для всех методов, кроме `/auth/*`.
+    - Авторизация — `Authorization: Bearer <accessToken>` для защищённых запросов. У открытых методов в схеме указано `security: []`.
     - Ошибки — всегда объект `Error` с машинным `code` и человекочитаемым `message`.
-    - Списки отдаются с курсорной пагинацией (`nextCursor`), по умолчанию 50 элементов.
+    - Списки отдаются с курсорной пагинацией (`nextCursor`), по умолчанию 50 встреч или задач, 500 реплик расшифровки.
 
 servers:
   - url: http://10.0.2.2:8000/v1
     description: Локальный сервер из эмулятора Android
   - url: http://localhost:8000/v1
     description: Локальный сервер
-  - url: https://api.protokol.example/v1
-    description: Продакшен (адрес будет заменён)
+  - url: https://dkoov.ru/protokol/v1
+    description: Сервер приложения
 
 tags:
   - name: auth
@@ -304,6 +304,8 @@ paths:
               properties:
                 code:
                   type: string
+                  minLength: 10
+                  maxLength: 200
       responses:
         '200':
           description: Вход выполнен
@@ -464,7 +466,7 @@ paths:
               type: object
               required: [code]
               properties:
-                code: { type: string }
+                code: { type: string, minLength: 4, maxLength: 10 }
       responses:
         '200':
           description: Почта сменилась
@@ -1354,6 +1356,8 @@ components:
           format: email
         code:
           type: string
+          minLength: 4
+          maxLength: 10
           examples: ['482913']
 
     ResetPasswordRequest:
@@ -1365,6 +1369,8 @@ components:
           format: email
         code:
           type: string
+          minLength: 4
+          maxLength: 10
         newPassword:
           type: string
           format: password
@@ -1461,6 +1467,7 @@ components:
       properties:
         productId:
           type: string
+          minLength: 1
           maxLength: 32
 
     Payment:
@@ -1772,7 +1779,7 @@ components:
 
     TaskPatch:
       type: object
-      description: Все поля необязательны; передаются только изменяемые.
+      description: Пропущенные поля не изменяются. Передайте null в assignee или dueDate, чтобы убрать исполнителя или срок.
       properties:
         title:
           type: string
