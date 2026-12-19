@@ -1,5 +1,11 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+
+from app.models import MeetingStatus
+
+Document = tuple[str, str]  # Имя и содержимое документа
+Progress = Callable[[MeetingStatus, float], None]
 
 
 class AiError(Exception):

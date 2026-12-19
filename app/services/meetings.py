@@ -77,7 +77,7 @@ def create_meeting(
 ) -> Meeting:
     if duration_sec < MIN_DURATION_SEC:
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             "recording_too_short",
             f"Запись слишком короткая: нужно хотя бы {MIN_DURATION_SEC} секунд речи",
         )

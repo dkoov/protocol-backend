@@ -15,83 +15,30 @@
 import logging
 import time
 import uuid
-from dataclasses import dataclass
-from datetime import date, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.models import Meeting, MeetingStatus, Segment, Speaker, Task, TaskSource
 from app.models.common import utcnow
 from app.services import billing
 from app.services.ai.types import (
     AiError,
+    Document,
     ProcessingResult,
+    Progress,
     ResultSegment,
     ResultSpeaker,
-    ResultTask,
-    ResultTopic,
     Summary,
 )
+from app.services.demo import demo_summary as _fake_summary
+from app.services.demo import simulate_meeting as _run_fake
 from app.services.storage import delete_file
 
 log = logging.getLogger(__name__)
-
-STAGES = (MeetingStatus.TRANSCRIBING, MeetingStatus.DIARIZING, MeetingStatus.SUMMARIZING)
-PROGRESS_STEPS = 4
-
-
-@dataclass
-class DemoSegment:
-    speaker: int
-    text: str
-
-
-# Демо-разговор; тайминги растягиваются под реальную длительность записи.
-DEMO_SPEAKERS = ("Спикер 1", "Спикер 2", "Спикер 3")
-DEMO_SEGMENTS = (
-    DemoSegment(0, "Коллеги, доброе утро. Начнём с воронки за прошлую неделю."),
-    DemoSegment(
-        1, "Встреч было двенадцать, КП отправили по пяти. Конверсия выросла до тридцати восьми процентов."
-    ),
-    DemoSegment(0, "Отлично. Что по «Альфе»? Они обещали ответ ещё в среду."),
-    DemoSegment(1, "Ждут обновлённое КП. Просят скидку пятнадцать процентов, я пока не соглашался."),
-    DemoSegment(2, "Больше десяти без согласования с финансами давать нельзя, предлагаю так и написать."),
-    DemoSegment(0, "Согласна. Сможешь подготовить КП до четверга?"),
-    DemoSegment(1, "Да, сделаю."),
-    DemoSegment(2, "По «Вектору» тишина вторую неделю. Я их обзвоню до пятницы."),
-    DemoSegment(0, "Хорошо. И давайте отчёт по воронке переносить на понедельник, на девять тридцать."),
-)
-DEMO_OVERVIEW = (
-    "Обсудили воронку за прошлую неделю: конверсия из встречи в КП выросла до 38%, "
-    "но «Альфа» и «Вектор» затягивают ответ. Решили ускорить подготовку КП и "
-    "до пятницы провести повторные звонки по зависшим сделкам."
-)
-DEMO_DECISIONS = (
-    "КП для «Альфы» отправляем до четверга, без согласования скидки свыше 10%",
-    "Повторные звонки по зависшим сделкам — до пятницы",
-    "Еженедельный отчёт по воронке переносим на понедельник, 9:30",
-)
-DEMO_TOPICS = (
-    ("Воронка продаж за неделю", "Встреч было двенадцать, КП отправлено по пяти, конверсия выросла до 38%."),
-    (
-        "Сделка с «Альфой»",
-        "Клиент ждёт обновлённое КП и просит скидку 15%. Без согласования с финансами "
-        "больше 10% давать нельзя — так и напишем, КП отправит Олег до четверга.",
-    ),
-    (
-        "Зависшие сделки и отчётность",
-        "«Вектор» молчит вторую неделю — повторный обзвон до пятницы. "
-        "Еженедельный отчёт по воронке переносится на понедельник, 9:30.",
-    ),
-)
-DEMO_TASKS = (
-    ("Подготовить КП для «Альфы»", 1, 1),
-    ("Обзвонить зависшие сделки по «Вектору»", 2, 2),
-    ("Обновить шаблон отчёта по воронке", 0, 4),
-)
 
 
 class ProcessingCancelled(Exception):
@@ -159,13 +106,15 @@ def process_meeting(meeting_id: str, mode: str = "full") -> None:
         db.close()
 
 
-def make_client(settings):  # noqa: ANN001, ANN201 — отдельная функция, чтобы тесты подменяли клиента
+def make_client(settings: Settings):
     from app.services.ai.openrouter import OpenRouterClient
 
     return OpenRouterClient(settings.openrouter_api_key, base_url=settings.openrouter_base_url)
 
 
-def _run_openrouter(meeting: Meeting, documents, settings, progress) -> ProcessingResult:  # noqa: ANN001
+def _run_openrouter(
+    meeting: Meeting, documents: list[Document], settings: Settings, progress: Progress
+) -> ProcessingResult:
     from app.services.ai.pipeline import run_pipeline
 
     if not meeting.audio_path or not Path(meeting.audio_path).exists():
@@ -181,7 +130,9 @@ def _run_openrouter(meeting: Meeting, documents, settings, progress) -> Processi
     )
 
 
-def _resummarize(meeting: Meeting, documents, settings, progress) -> Summary:  # noqa: ANN001
+def _resummarize(
+    meeting: Meeting, documents: list[Document], settings: Settings, progress: Progress
+) -> Summary:
     speakers = [ResultSpeaker(s.id, s.name) for s in meeting.speakers]
     segments = [ResultSegment(s.speaker_id, s.start_ms, s.end_ms, s.text) for s in meeting.segments]
     if not segments:
@@ -200,51 +151,14 @@ def _resummarize(meeting: Meeting, documents, settings, progress) -> Summary:  #
     return summary
 
 
-def _run_fake(meeting: Meeting, documents, stage_sec: float, progress) -> ProcessingResult:  # noqa: ANN001
-    for stage in STAGES:
-        progress(stage, 0.0)
-        for step in range(1, PROGRESS_STEPS + 1):
-            time.sleep(stage_sec / PROGRESS_STEPS)
-            progress(stage, step / PROGRESS_STEPS)
-
-    total_ms = max(meeting.duration_sec, 1) * 1000
-    slot = total_ms // len(DEMO_SEGMENTS)
-    return ProcessingResult(
-        speakers=[ResultSpeaker(id=f"spk_{i}", name=name) for i, name in enumerate(DEMO_SPEAKERS)],
-        segments=[
-            ResultSegment(f"spk_{d.speaker}", i * slot, min((i + 1) * slot - 200, total_ms), d.text)
-            for i, d in enumerate(DEMO_SEGMENTS)
-        ],
-        summary=_fake_summary(documents),
-    )
-
-
-def _fake_summary(documents) -> Summary:  # noqa: ANN001
-    today = date.today()
-    decisions = list(DEMO_DECISIONS)
-    if documents:
-        # В демо-режиме показываем, что документы дошли до обработки.
-        names = ", ".join(f"«{name}»" for name, _ in documents)
-        decisions.append(f"Учесть приложенные документы: {names}")
-    return Summary(
-        overview=DEMO_OVERVIEW,
-        decisions=decisions,
-        topics=[ResultTopic(title, text) for title, text in DEMO_TOPICS],
-        tasks=[
-            ResultTask(title, DEMO_SPEAKERS[speaker], today + timedelta(days=due_in_days))
-            for title, speaker, due_in_days in DEMO_TASKS
-        ],
-    )
-
-
-def _set_status(db, meeting: Meeting, status: MeetingStatus, progress: float) -> None:  # noqa: ANN001
+def _set_status(db: Session, meeting: Meeting, status: MeetingStatus, progress: float) -> None:
     meeting.status = status
     meeting.progress = progress
     meeting.updated_at = utcnow()
     db.commit()
 
 
-def _save_result(db, meeting: Meeting, result: ProcessingResult) -> None:  # noqa: ANN001
+def _save_result(db: Session, meeting: Meeting, result: ProcessingResult) -> None:
     """Кладёт результат во встречу. Можно вызывать повторно: прошлый результат заменяется."""
     for seg in list(meeting.segments):
         db.delete(seg)
@@ -271,7 +185,7 @@ def _save_result(db, meeting: Meeting, result: ProcessingResult) -> None:  # noq
     _save_summary(db, meeting, result.summary)
 
 
-def _save_summary(db, meeting: Meeting, summary: Summary) -> None:  # noqa: ANN001
+def _save_summary(db: Session, meeting: Meeting, summary: Summary) -> None:
     meeting.summary_overview = summary.overview
     meeting.summary_decisions = list(summary.decisions)
     meeting.summary_topics = [{"title": t.title, "summary": t.summary} for t in summary.topics]
